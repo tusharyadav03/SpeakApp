@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from "react";
 import { Mic } from "lucide-react";
 import { getSocket } from "../config/socket";
 import { QR, Logo, Dot, Waveform } from "../components/ui";
+import { useCaptionFeed, useLatestCaption } from "../hooks/useCaptions";
 
 /* ─────────────────────────────────────────────────────────────
    Presenter — the big-screen projection view for the venue.
@@ -11,9 +12,10 @@ import { QR, Logo, Dot, Waveform } from "../components/ui";
    ───────────────────────────────────────────────────────────── */
 export default function Presenter({ roomId: initialRoomId }) {
   const [room, setRoom] = useState(null);
-  const [transcript, setTranscript] = useState([]);
   const [elapsed, setElapsed] = useState(0);
   const s = useRef(getSocket());
+  // Captions are shown in the language chosen on the host's dashboard
+  const { transcript, interim } = useCaptionFeed(s.current, 20);
   const startAt = useRef(null);
 
   const roomId = (initialRoomId || "").toUpperCase();
@@ -27,17 +29,14 @@ export default function Presenter({ roomId: initialRoomId }) {
     if (sk.connected) ensureJoin();
 
     const onRoomData = (d) => setRoom((p) => ({ ...(p || {}), ...d }));
-    const onTranscript = (e) => setTranscript((p) => [...p.slice(-19), e]);
     const onEnd = () => setRoom(null);
 
     sk.on("room_data", onRoomData);
-    sk.on("transcript_update", onTranscript);
     sk.on("event_ended", onEnd);
 
     return () => {
       sk.off("connect", ensureJoin);
       sk.off("room_data", onRoomData);
-      sk.off("transcript_update", onTranscript);
       sk.off("event_ended", onEnd);
     };
   }, [roomId]);
@@ -61,7 +60,7 @@ export default function Presenter({ roomId: initialRoomId }) {
 
   const currentSpeaker = room?.currentSpeaker;
   const queue = room?.queue || [];
-  const latestCaption = transcript[transcript.length - 1]?.text;
+  const latestCaption = useLatestCaption(transcript, interim)?.text;
 
   return (
     <div

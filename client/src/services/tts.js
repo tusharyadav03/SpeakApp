@@ -1,11 +1,4 @@
-export const TTS_LANG_MAP = {
-  en: "en-US", fr: "fr-FR", de: "de-DE", es: "es-ES", it: "it-IT",
-  pt: "pt-PT", nl: "nl-NL", pl: "pl-PL", ro: "ro-RO", sv: "sv-SE",
-  da: "da-DK", fi: "fi-FI", no: "nb-NO", el: "el-GR", cs: "cs-CZ",
-  hu: "hu-HU", bg: "bg-BG", hr: "hr-HR", sk: "sk-SK", sl: "sl-SI",
-  et: "et-EE", lv: "lv-LV", lt: "lt-LT", lb: "de-DE", ru: "ru-RU",
-  uk: "uk-UA", tr: "tr-TR",
-};
+import { ttsLocale } from "../config/languages";
 
 let ttsQueue = [];
 let ttsSpeaking = false;
@@ -29,7 +22,7 @@ export function playBeep() {
 
 function findVoice(langCode) {
   const voices = window.speechSynthesis.getVoices();
-  const langPrefix = (TTS_LANG_MAP[langCode] || langCode).split("-")[0];
+  const langPrefix = ttsLocale(langCode).split("-")[0];
   return voices.find((v) => v.lang.startsWith(langPrefix) && v.name.toLowerCase().includes("google")) ||
          voices.find((v) => v.lang.startsWith(langPrefix) && v.name.toLowerCase().includes("microsoft")) ||
          voices.find((v) => v.lang.startsWith(langPrefix));
@@ -37,7 +30,7 @@ function findVoice(langCode) {
 
 function makeUtterance(text, langCode) {
   const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = TTS_LANG_MAP[langCode] || langCode;
+  utter.lang = ttsLocale(langCode);
   utter.rate = 0.9;
   utter.pitch = 1.0;
   utter.volume = 1.0;

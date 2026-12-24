@@ -136,8 +136,21 @@ const naughtyWords = require('naughty-words');
 const PROFANITY = new Set();
 
 // Load all languages from naughty-words package
-Object.values(naughtyWords).forEach(list => {
-  if (Array.isArray(list)) list.forEach(w => { if (w && w.length >= 2) PROFANITY.add(w.toLowerCase().trim()); });
+// word → the languages whose list it is on. A caption whose language is known
+// is only checked against that language's words (plus English and the manual
+// list), so an innocent word is not starred out because it is rude in another
+// language.
+const WORD_LANGS = new Map();
+Object.entries(naughtyWords).forEach(([code, list]) => {
+  if (!Array.isArray(list)) return;
+  const lang = code.split('-')[0];
+  list.forEach(w => {
+    if (!w || w.length < 2) return;
+    const word = w.toLowerCase().trim();
+    PROFANITY.add(word);
+    if (!WORD_LANGS.has(word)) WORD_LANGS.set(word, new Set());
+    WORD_LANGS.get(word).add(lang);
+  });
 });
 
 // Add European languages missing from the package + English derivatives
@@ -313,7 +326,7 @@ const extraWords = [
   'scheiß', 'scheiss', 'verdammt', 'verfickt', 'wichse', 'schwuchtel', 'missgeburt',
 ].map(w => w.toLowerCase().trim());
 
-extraWords.forEach(w => { if (w.length >= 2) PROFANITY.add(w); });
+extraWords.forEach(w => { if (w.length >= 2) { PROFANITY.add(w); WORD_LANGS.delete(w); } });
 
 console.log(`🚫 Profanity filter loaded: ${PROFANITY.size} words across 40+ languages`);
 
@@ -361,14 +374,21 @@ const SAFELIST = new Set([
   'lul', 'lull', 'lullaby',
 ]);
 
-function filterProfanity(text) {
+function filterProfanity(text, lang) {
   let beeped = false;
+  const base = typeof lang === 'string' ? lang.split('-')[0] : '';
+  // With a known language, skip words that are only rude in some other one.
+  const isBad = (w) => {
+    if (!PROFANITY.has(w)) return false;
+    const langs = base && WORD_LANGS.get(w);
+    return !langs || langs.has(base) || langs.has('en');
+  };
 
   // STEP 1: Check multi-word phrases first (e.g. "hijo de puta", "son of a bitch")
   let result = text;
   const lowerFull = text.toLowerCase();
   for (const phrase of PROFANITY) {
-    if (phrase.includes(' ') && lowerFull.includes(phrase)) {
+    if (phrase.includes(' ') && lowerFull.includes(phrase) && isBad(phrase)) {
       beeped = true;
       const regex = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
       result = result.replace(regex, (m) => m[0] + '*'.repeat(m.length - 1));
@@ -387,7 +407,7 @@ function filterProfanity(text) {
     if (SAFELIST.has(clean)) return word;
 
     // Exact match
-    if (PROFANITY.has(clean)) {
+    if (isBad(clean)) {
       beeped = true;
       const punct = word.match(/[.,!?;:'"()\-_!@#$%^&*]+$/)?.[0] || '';
       const core = word.slice(0, word.length - punct.length);
@@ -399,7 +419,7 @@ function filterProfanity(text) {
     for (const suffix of PROFANITY_SUFFIXES) {
       if (lower.endsWith(suffix) && lower.length > suffix.length) {
         const prefix = lower.slice(0, lower.length - suffix.length);
-        if (PROFANITY_PREFIXES.includes(prefix) || PROFANITY.has(prefix)) {
+        if (PROFANITY_PREFIXES.includes(prefix) || isBad(prefix)) {
           beeped = true;
           const punct = word.match(/[.,!?;:'"()\-_!@#$%^&*]+$/)?.[0] || '';
           const core = word.slice(0, word.length - punct.length);
@@ -408,7 +428,7 @@ function filterProfanity(text) {
       }
     }
     for (const prefix of PROFANITY_PREFIXES) {
-      if (lower.startsWith(prefix) && PROFANITY.has(lower.slice(prefix.length))) {
+      if (lower.startsWith(prefix) && isBad(lower.slice(prefix.length))) {
         beeped = true;
         const punct = word.match(/[.,!?;:'"()\-_!@#$%^&*]+$/)?.[0] || '';
         const core = word.slice(0, word.length - punct.length);
@@ -424,7 +444,7 @@ function filterProfanity(text) {
   const wordList = text.toLowerCase().split(/\s+/);
   for (let i = 0; i < wordList.length - 1; i++) {
     const combo = wordList[i] + wordList[i + 1];
-    if (PROFANITY.has(combo)) {
+    if (isBad(combo)) {
       beeped = true;
       const regex = new RegExp(`(${wordList[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(\\s+)(${wordList[i + 1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
       finalResult = finalResult.replace(regex, (m, w1, space, w2) => w1[0] + '*'.repeat(w1.length - 1) + space + w2[0] + '*'.repeat(w2.length - 1));
@@ -466,7 +486,7 @@ function roomJSON(r) {
   return {
     id: r.id, name: r.name, hostName: r.hostName, status: r.status,
     queue: r.queue.map(q => ({ id: q.id, name: q.name, question: q.question || '', linkedin: q.linkedin || '' })),
-    currentSpeaker: r.currentSpeaker ? { id: r.currentSpeaker.id, name: r.currentSpeaker.name, question: r.currentSpeaker.question || '', linkedin: r.currentSpeaker.linkedin || '' } : null,
+    currentSpeaker: r.currentSpeaker ? { id: r.currentSpeaker.id, name: r.currentSpeaker.name, question: r.currentSpeaker.question || '', linkedin: r.currentSpeaker.linkedin || '', lang: r.currentSpeaker.lang || '' } : null,
     attendeeCount: r.attendees.size,
     pendingJoins: Array.from(r.pendingJoins?.entries() || []).map(([id, p]) => ({ id, name: p.name, linkedin: p.linkedin || '' })),
     transcript: r.transcript.slice(-50)
@@ -621,28 +641,72 @@ app.get('/api/ice', (_req, res) => {
 // comes back, the original text is returned.
 const LANG_CODE = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/;
 
-async function translateText(text, target) {
-  const tl = target === 'lb' ? 'de' : target;
-  try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
-    const gRes = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (gRes.ok) {
-      const d = await gRes.json();
-      const translated = Array.isArray(d?.[0]) ? d[0].map(s => (s && s[0]) || '').join('') : '';
-      // Same text back simply means it was already in the listener's language.
-      if (translated) return { translated, source: 'google' };
+// The app's language codes → what each service calls them.
+const GOOGLE_CODE = { zh: 'zh-CN', he: 'iw', tl: 'tl', no: 'no' };
+const MYMEMORY_CODE = { no: 'nb', lb: 'de', zh: 'zh-CN' };
+
+// Everyone in a room asks for the same sentences, so each (sentence, language)
+// pair is translated once and shared: by listeners asking at the same moment
+// (one request in flight) and by those asking later (kept for an hour).
+const translationCache = new Map(); // key → { at, value } | { promise }
+const TRANSLATION_TTL = 60 * 60 * 1000;
+const TRANSLATION_MAX = 4000;
+
+function translateText(text, target, source) {
+  const key = `${target}|${source || ''}|${text}`;
+  const hit = translationCache.get(key);
+  if (hit) {
+    if (hit.promise) return hit.promise;
+    if (Date.now() - hit.at < TRANSLATION_TTL) return Promise.resolve(hit.value);
+    translationCache.delete(key);
+  }
+  const promise = fetchTranslation(text, target, source).then((value) => {
+    // Only real answers are kept; a failed lookup is tried again next time.
+    if (value.source === 'none') translationCache.delete(key);
+    else {
+      translationCache.set(key, { at: Date.now(), value });
+      if (translationCache.size > TRANSLATION_MAX) {
+        // Maps keep insertion order: drop the oldest tenth.
+        let n = Math.ceil(TRANSLATION_MAX / 10);
+        for (const k of translationCache.keys()) { if (n-- <= 0) break; translationCache.delete(k); }
+      }
     }
-  } catch (e) { console.log('Google translate failed:', e.message); }
+    return value;
+  }, (e) => { translationCache.delete(key); throw e; });
+  translationCache.set(key, { promise });
+  return promise;
+}
+
+async function fetchTranslation(text, target, source) {
+  const tl = GOOGLE_CODE[target] || target;
+  // The spoken language is passed on when known (short sentences are easy to
+  // misjudge); otherwise the service works it out.
+  const sl = source ? (GOOGLE_CODE[source] || source) : 'auto';
+  for (const from of sl === 'auto' ? ['auto'] : [sl, 'auto']) {
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${from}&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
+      const gRes = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (gRes.ok) {
+        const d = await gRes.json();
+        const translated = Array.isArray(d?.[0]) ? d[0].map(s => (s && s[0]) || '').join('') : '';
+        // Same text back usually means it was already in the listener's
+        // language. If we named the spoken language and nothing changed, the
+        // guess may have been wrong: let the service detect it instead.
+        if (translated && (from === 'auto' || translated.trim() !== text.trim())) return { translated, source: 'google' };
+      }
+    } catch (e) { console.log('Google translate failed:', e.message); }
+  }
 
   try {
-    const mmTl = target === 'no' ? 'nb' : tl;
-    const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=Autodetect|${mmTl}`,
+    const mmTl = MYMEMORY_CODE[target] || target;
+    const mmSl = source ? (MYMEMORY_CODE[source] || source) : 'Autodetect';
+    const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=${mmSl}|${mmTl}`,
       { signal: AbortSignal.timeout(5000) });
     if (mmRes.ok) {
       const d = await mmRes.json();
       const result = d.responseData?.translatedText;
       const ok = Number(d.responseStatus) === 200 && typeof result === 'string' && result &&
-        !/MYMEMORY WARNING|INVALID (SOURCE|TARGET) LANGUAGE|QUERY LENGTH LIMIT|NO QUERY SPECIFIED/i.test(result);
+        !/MYMEMORY WARNING|INVALID (SOURCE|TARGET) LANGUAGE|QUERY LENGTH LIMIT|NO QUERY SPECIFIED|PLEASE SELECT TWO DISTINCT LANGUAGES/i.test(result);
       if (ok) return { translated: result, source: 'mymemory' };
     }
   } catch (e) { console.log('MyMemory failed:', e.message); }
@@ -650,13 +714,16 @@ async function translateText(text, target) {
   return { translated: text, source: 'none' };
 }
 
+// Optional "source" (the spoken language) on both translation routes.
+const sourceLang = (v) => { const c = str(v, 12); return LANG_CODE.test(c) ? c : ''; };
+
 // Translation proxy (avoids CORS issues with Google Translate)
 app.post('/api/translate', async (req, res) => {
   const text = str(req.body?.text, 2000);
   const target = str(req.body?.target, 12);
   if (!text || !LANG_CODE.test(target)) return res.status(400).json({ error: 'text and target required' });
   try {
-    res.json(await translateText(text, target));
+    res.json(await translateText(text, target, sourceLang(req.body?.source)));
   } catch (e) {
     console.error('Translation error:', e);
     res.json({ translated: text, source: 'error' });
@@ -669,8 +736,8 @@ app.post('/api/translate-filter', async (req, res) => {
   const target = str(req.body?.target, 12);
   if (!text || !LANG_CODE.test(target)) return res.status(400).json({ error: 'text and target required' });
   try {
-    const { translated } = await translateText(text, target);
-    const { text: filtered, beeped } = filterProfanity(translated);
+    const { translated } = await translateText(text, target, sourceLang(req.body?.source));
+    const { text: filtered, beeped } = filterProfanity(translated, target);
     res.json({ translated: filtered, beeped, source: 'filtered' });
   } catch (e) {
     console.error('Translate-filter error:', e);
@@ -799,8 +866,6 @@ function removeAttendee(socketId, room) {
   if (room.currentSpeaker?.id === socketId) {
     const speakerName = room.currentSpeaker.name;
     room.currentSpeaker = null;
-    room.speakerSRActive = false;
-    io.to(room.hostSocketId).emit('speaker_sr_status', { active: false });
     io.to(room.id).emit('speech_ended', { speakerName });
   }
   io.to(room.id).emit('room_data', roomJSON(room));
@@ -849,7 +914,7 @@ io.on('connection', (socket) => {
       hostName: str(data?.hostName, 60) || 'Host', status: 'active',
       queue: [], currentSpeaker: null, attendees: new Map(), transcript: [],
       pendingJoins: new Map(), // waiting room: socketId → { name, linkedin, requestedAt }
-      speakerSRActive: false, createdAt: Date.now(),
+      createdAt: Date.now(),
     };
     rooms.set(code, room);
     events.push({ code, name: room.name, host: room.hostName, ts: new Date() });
@@ -878,9 +943,11 @@ io.on('connection', (socket) => {
 
     const userName = str(user?.name, 60) || 'Guest';
     const userLinkedin = str(user?.linkedin, 200);
+    // Optional: the language the guest will speak ('' = detect it from their voice)
+    const userLang = sourceLang(user?.lang);
 
     // Guests enter directly after submitting the join form.
-    room.attendees.set(socket.id, { id: socket.id, name: userName, linkedin: userLinkedin });
+    room.attendees.set(socket.id, { id: socket.id, name: userName, linkedin: userLinkedin, lang: userLang });
     socket.roomId = room.id;
     socket.isHost = false;
     socketMeta.set(socket.id, { roomId: room.id, role: 'attendee', userName, userLinkedin });
@@ -989,7 +1056,7 @@ io.on('connection', (socket) => {
     const attendee = room?.attendees.get(socket.id);
     if (!attendee || room.status !== 'active') return;
     if (room.currentSpeaker?.id === socket.id || room.queue.some(q => q.id === socket.id)) return;
-    room.queue.push({ id: socket.id, name: attendee.name, question, linkedin: attendee.linkedin || '' });
+    room.queue.push({ id: socket.id, name: attendee.name, question, linkedin: attendee.linkedin || '', lang: attendee.lang || '' });
     io.to(room.id).emit('room_data', roomJSON(room));
   };
   on('join_queue', ({ roomId } = {}) => queueUp(roomId, ''));
@@ -1020,10 +1087,8 @@ io.on('connection', (socket) => {
     const idx = room.queue.findIndex(q => q.id === userId);
     if (idx < 0) return;
     room.currentSpeaker = room.queue.splice(idx, 1)[0];
-    room.speakerSRActive = false; // reset for new speaker
     io.to(room.id).emit('room_data', roomJSON(room));
     io.to(userId).emit('floor_granted');
-    io.to(room.hostSocketId).emit('speaker_sr_status', { active: false });
     console.log(`🎤 ${room.currentSpeaker.name} speaking in ${room.id}`);
   });
 
@@ -1034,8 +1099,6 @@ io.on('connection', (socket) => {
     if (socket.id !== room.hostSocketId && socket.id !== room.currentSpeaker.id) return;
     const speaker = room.currentSpeaker;
     room.currentSpeaker = null;
-    room.speakerSRActive = false;
-    io.to(room.hostSocketId).emit('speaker_sr_status', { active: false });
     io.to(room.id).emit('room_data', roomJSON(room));
     io.to(room.id).emit('speech_ended', { speakerName: speaker.name });
     // Notify the speaker they can request follow-up (re-join queue)
@@ -1056,8 +1119,6 @@ io.on('connection', (socket) => {
     const speakerId = room.currentSpeaker.id;
     const speakerName = room.currentSpeaker.name;
     room.currentSpeaker = null;
-    room.speakerSRActive = false;
-    io.to(room.hostSocketId).emit('speaker_sr_status', { active: false });
     io.to(speakerId).emit('speech_ended', { speakerName });
     io.to(speakerId).emit('removed_from_speaking');
     io.to(room.id).emit('room_data', roomJSON(room));
@@ -1079,10 +1140,9 @@ io.on('connection', (socket) => {
       const speaker = room.currentSpeaker;
       io.to(speaker.id).emit('followup_declined');
       room.currentSpeaker = null;
-      room.speakerSRActive = false;
       // Re-add speaker to end of queue
       const attendee = room.attendees.get(speaker.id);
-      room.queue.push({ id: speaker.id, name: speaker.name, question: '(Follow-up)', linkedin: attendee?.linkedin || speaker.linkedin || '' });
+      room.queue.push({ id: speaker.id, name: speaker.name, question: '(Follow-up)', linkedin: attendee?.linkedin || speaker.linkedin || '', lang: attendee?.lang || speaker.lang || '' });
       io.to(room.id).emit('room_data', roomJSON(room));
     }
   });
@@ -1211,40 +1271,31 @@ io.on('connection', (socket) => {
     console.log(`🎧 Speaker audio [${room.id}]: ${msg.status}`);
   });
 
-  // Guest signals their SpeechRecognition is active (so host mic is suppressed)
-  on('sr_active', ({ roomId, active } = {}) => {
-    const room = validateSpeaker(socket, roomId);
-    if (!room) return;
-    room.speakerSRActive = !!active;
-    // Notify host so UI can update
-    io.to(room.hostSocketId).emit('speaker_sr_status', { active: room.speakerSRActive });
-    console.log(`🎙️ Speaker SR ${active ? 'ON' : 'OFF'} in ${room.id}`);
-  });
-
-  // Speech-to-text from speaker's phone or host. (Captions enter a room only
-  // through here; there is no way for a client to post a ready-made entry.)
-  on('transcript_send', ({ roomId, text, speaker } = {}) => {
-    const room = validateRoomMember(socket, roomId);
+  // Captions. The host's browser listens to the speaker's audio, writes down
+  // what is said and in which language, and sends it here; listeners translate
+  // it into their own language. Only the host can post captions.
+  //   interim: a live preview of the sentence still being spoken (not stored)
+  let interimAt = 0;
+  on('transcript_send', ({ roomId, text, speaker, lang, interim, seg } = {}) => {
+    const room = validateHost(socket, roomId);
     text = str(text, 2000);
     if (!room || !text) return;
 
-    // ECHO PREVENTION: Only accept transcripts from authorized sources
-    const isHost = socket.id === room.hostSocketId;
-    const isSpeaker = room.currentSpeaker?.id === socket.id;
+    const name = str(speaker, 60) || room.currentSpeaker?.name || 'Host';
+    const spoken = sourceLang(lang);
+    const segId = Number.isSafeInteger(seg) ? seg : 0;
+    const { text: cleanText, beeped } = filterProfanity(text, spoken);
 
-    // Rule 1: If guest is self-transcribing, reject host mic transcripts (echo)
-    if (isHost && room.speakerSRActive && room.currentSpeaker) return;
+    if (interim === true) {
+      const now = Date.now();
+      if (now - interimAt < 250) return; // previews are replaceable: at most 4 a second
+      interimAt = now;
+      io.to(room.id).emit('transcript_interim', { speaker: name, text: cleanText, lang: spoken, seg: segId, timestamp: now });
+      return;
+    }
 
-    // Rule 2: Non-host, non-speaker attendees cannot send transcripts
-    if (!isHost && !isSpeaker) return;
-
-    // A speaker's captions always carry the name they joined with
-    const name = isSpeaker ? room.currentSpeaker.name : (str(speaker, 60) || room.currentSpeaker?.name || 'Host');
-
-    // Filter profanity
-    const { text: cleanText, beeped } = filterProfanity(text);
     if (beeped) console.log(`🚫 Profanity filtered [${room.id}]: "${text}" → "${cleanText}"`);
-    else console.log(`📝 Transcript [${room.id}]: ${name}: ${text}`);
+    else console.log(`📝 Transcript [${room.id}] (${spoken || '?'}): ${name}: ${text}`);
 
     const entry = {
       id: entryId(),
@@ -1252,6 +1303,8 @@ io.on('connection', (socket) => {
       text: cleanText,
       originalText: beeped ? text : undefined, // send original for translation only if beeped
       beeped,
+      lang: spoken,
+      seg: segId,
       timestamp: Date.now()
     };
     room.transcript.push(entry);

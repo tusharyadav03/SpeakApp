@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Smartphone, ArrowLeft, WifiOff } from "lucide-react";
 import { Btn, Field, Status, LinkedInIcon } from "../components/ui";
+import { LANGUAGES } from "../config/languages";
 
 export default function JoinPage({ onBack, onJoin, ok }) {
   const [code, setCode] = useState(
@@ -9,6 +10,8 @@ export default function JoinPage({ onBack, onJoin, ok }) {
   const [name, setName] = useState("");
   const [linkedin, setLinkedin] = useState("");
   const [anon, setAnon] = useState(false);
+  // "" = let the app work out the language from the voice
+  const [speakLang, setSpeakLang] = useState("");
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <Status ok={ok} />
@@ -52,6 +55,23 @@ export default function JoinPage({ onBack, onJoin, ok }) {
               className="absolute right-3 top-1/2 -translate-y-1/2 text-blue-400 pointer-events-none"
             />
           </div>
+          <label className="block text-sm text-slate-500">
+            <span className="block mb-1.5">Language you will speak</span>
+            <select
+              value={speakLang}
+              onChange={(e) => setSpeakLang(e.target.value)}
+              data-testid="speak-lang"
+              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-3 text-sm text-slate-800 outline-none focus:border-blue-500"
+              style={{ colorScheme: "light" }}
+            >
+              <option value="">Detect automatically</option>
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="flex items-center gap-3 text-sm text-slate-500 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -69,7 +89,7 @@ export default function JoinPage({ onBack, onJoin, ok }) {
                 : name.trim();
               if (!anon && !n) return alert("Enter name");
               const li = linkedin.trim();
-              onJoin(code.trim(), { name: n, linkedin: li });
+              onJoin(code.trim(), { name: n, linkedin: li, lang: speakLang });
             }}
             disabled={!ok}
             className="w-full"
