@@ -3,13 +3,13 @@ import { ArrowLeft, AlertCircle } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Logo, Btn, Field } from "../components/ui";
 
-export default function Login({ onBack, onSwitch }) {
+export default function Login({ onBack, onSwitch, onDone }) {
   const { login } = useAuth();
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const go = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { await login(email, pw); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const go = async (e) => { e.preventDefault(); setErr(""); setBusy(true); try { const u = await login(email, pw); onDone?.(u); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <div className="max-w-sm w-full animate-slide-up">

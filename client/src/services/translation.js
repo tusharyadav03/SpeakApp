@@ -17,17 +17,22 @@ async function requestTranslation(text, targetLang, filter = false) {
     }
   } catch { }
 
+  // Our own server could not be reached: ask the fallback service directly.
   try {
     const target = targetLang === "no" ? "nb" : targetLang === "lb" ? "de" : targetLang;
     const response = await fetch(
-      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=aut|${target}&de=speakapp@conference.io`
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=Autodetect|${target}`
     );
     if (response.ok) {
       const data = await response.json();
       const translated = data.responseData?.translatedText;
-      if (translated && !translated.includes("MYMEMORY WARNING")) {
-        return { translated, beeped: false };
-      }
+      // Never show a service's error message as if it were the caption.
+      const usable =
+        Number(data.responseStatus) === 200 &&
+        typeof translated === "string" &&
+        translated &&
+        !/MYMEMORY WARNING|INVALID (SOURCE|TARGET) LANGUAGE|QUERY LENGTH LIMIT/i.test(translated);
+      if (usable) return { translated, beeped: false };
     }
   } catch { }
 

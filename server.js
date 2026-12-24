@@ -10,6 +10,8 @@ const fs = require('fs');
 const os = require('os');
 const https = require('https');
 const { execFileSync } = require('child_process');
+const crypto = require('crypto');
+const dgram = require('dgram');
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3001;
@@ -28,7 +30,10 @@ const CLIENT_DIST = process.env.CLIENT_DIST
 // self-signed https port so phones on the same Wi-Fi can use their mic.
 const IS_HOSTED = !!(process.env.RENDER || process.env.DYNO || process.env.NODE_ENV === 'production');
 const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
-const HTTPS_PORT = Number(process.env.HTTPS_PORT) || 3443;
+const HTTPS_PORT = (() => {
+  const n = Number(process.env.HTTPS_PORT);
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : 3443;
+})();
 const WANT_LOCAL_HTTPS = !IS_HOSTED && process.env.LOCAL_HTTPS !== '0';
 let localHttpsReady = false;
 
@@ -42,6 +47,34 @@ function lanIPs() {
   return out;
 }
 
+// The address phones on the same Wi-Fi should use. A laptop can have several
+// (VPN, virtual machines, Ethernet + Wi-Fi); the one the default route uses is
+// the best guess, found by "connecting" a UDP socket (no packet is sent).
+let primaryIP = null;
+function detectPrimaryIP() {
+  return new Promise((resolve) => {
+    let sock;
+    const done = (ip) => {
+      try { sock && sock.close(); } catch { /* already closed */ }
+      if (ip && lanIPs().includes(ip)) primaryIP = ip;
+      resolve(primaryIP);
+    };
+    try {
+      sock = dgram.createSocket('udp4');
+      sock.on('error', () => done(null));
+      sock.connect(53, '1.1.1.1', () => {
+        let ip = null;
+        try { ip = sock.address().address; } catch { /* no route */ }
+        done(ip);
+      });
+    } catch { done(null); }
+  });
+}
+function lanIP() {
+  const ips = lanIPs();
+  return primaryIP && ips.includes(primaryIP) ? primaryIP : ips[0];
+}
+
 // Create (or reuse) a self-signed certificate for the local https port.
 // Uses the openssl command that ships with macOS/Linux; returns null if absent.
 function loadLocalCert() {
@@ -49,11 +82,18 @@ function loadLocalCert() {
   const keyFile = path.join(dir, 'local-key.pem');
   const certFile = path.join(dir, 'local-cert.pem');
   const metaFile = path.join(dir, 'hosts.json');
+  const CERT_FORMAT = 2; // bump to force a new certificate
   const ips = lanIPs();
+  // Reuse only a certificate that is the current format, covers today's
+  // addresses, has not expired and really belongs to the stored key.
   try {
-    const known = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-    if (ips.every(ip => known.includes(ip)) && fs.existsSync(keyFile) && fs.existsSync(certFile)) {
-      return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) };
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    if (meta && meta.v === CERT_FORMAT && Array.isArray(meta.ips) && ips.every(ip => meta.ips.includes(ip))) {
+      const key = fs.readFileSync(keyFile);
+      const cert = fs.readFileSync(certFile);
+      const x = new crypto.X509Certificate(cert);
+      const daysLeft = (new Date(x.validTo).getTime() - Date.now()) / 86400000;
+      if (daysLeft > 7 && x.checkPrivateKey(crypto.createPrivateKey(key))) return { key, cert };
     }
   } catch { /* no usable cert yet */ }
   try {
@@ -61,12 +101,19 @@ function loadLocalCert() {
     const san = ['DNS:localhost', 'IP:127.0.0.1', ...ips.map(ip => `IP:${ip}`)].join(',');
     const base = ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '365',
       '-keyout', keyFile, '-out', certFile, '-subj', '/CN=SpeakApp Local'];
-    try {
-      execFileSync('openssl', [...base, '-addext', `subjectAltName=${san}`], { stdio: 'ignore' });
-    } catch {
-      execFileSync('openssl', base, { stdio: 'ignore' }); // very old openssl: no -addext
+    const attempts = [
+      // What phone browsers expect of a web-server certificate
+      [...base, '-addext', `subjectAltName=${san}`, '-addext', 'extendedKeyUsage=serverAuth',
+        '-addext', 'keyUsage=digitalSignature,keyEncipherment'],
+      [...base, '-addext', `subjectAltName=${san}`],
+      base, // very old openssl: no -addext
+    ];
+    let made = false;
+    for (const args of attempts) {
+      try { execFileSync('openssl', args, { stdio: 'ignore' }); made = true; break; } catch { /* try the next form */ }
     }
-    fs.writeFileSync(metaFile, JSON.stringify(ips));
+    if (!made) throw new Error('openssl could not create a certificate');
+    fs.writeFileSync(metaFile, JSON.stringify({ v: CERT_FORMAT, ips }));
     return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) };
   } catch (e) {
     console.warn('⚠️  Could not create a local https certificate (is openssl installed?):', e.message);
@@ -405,7 +452,14 @@ function makeCode() {
   return code;
 }
 
-function getRoom(id) { return id ? rooms.get(id.toUpperCase()) : null; }
+function getRoom(id) { return typeof id === 'string' && id ? rooms.get(id.toUpperCase()) : null; }
+
+// Short, safe text from anything a client sends
+const str = (v, max = 200) => (typeof v === 'string' ? v : '').trim().slice(0, max);
+
+// Unique, increasing ids for transcript entries (several can share a millisecond)
+let entrySeq = 0;
+const entryId = () => Date.now() * 1000 + (entrySeq = (entrySeq + 1) % 1000);
 
 function roomJSON(r) {
   if (!r) return null;
@@ -461,7 +515,8 @@ const io = new Server(server, {
 setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms) {
-    if (room.status === 'ended' || (now - room.createdAt > ROOM_STALE_MS && room.attendees.size === 0)) {
+    const hostOnline = !!io.sockets.sockets.get(room.hostSocketId)?.connected;
+    if (room.status === 'ended' || (now - room.createdAt > ROOM_STALE_MS && room.attendees.size === 0 && !hostOnline)) {
       rooms.delete(code);
       console.log(`🧹 Cleaned stale room ${code}`);
     }
@@ -481,8 +536,9 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Where should the QR code point? (see the "Where guests reach this server" notes)
-app.get('/api/net-info', (_req, res) => {
-  const ip = lanIPs()[0];
+app.get('/api/net-info', async (_req, res) => {
+  if (!IS_HOSTED) await detectPrimaryIP();
+  const ip = lanIP();
   res.json({
     hosted: IS_HOSTED,
     publicUrl: PUBLIC_URL || null,
@@ -494,6 +550,7 @@ app.get('/api/net-info', (_req, res) => {
 // STUN is free and always included. TURN (needed for a *direct* link between
 // strict networks) is optional: without it the app relays the speaker's audio
 // through this server instead, so the host always hears the guest.
+// TURN credentials are only given to the host and the current speaker.
 // Configure any ONE of these in the environment to add TURN:
 //   TURN_URLS (comma separated) + TURN_USERNAME + TURN_CREDENTIAL
 //   METERED_DOMAIN (e.g. myapp.metered.live) + METERED_API_KEY
@@ -502,11 +559,18 @@ const STUN_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
-let turnCache = { at: 0, servers: [] };
+let turnCache = { until: 0, servers: [] };
+let turnInflight = null;
 
-async function fetchTurnServers() {
-  if (Date.now() - turnCache.at < 10 * 60 * 1000) return turnCache.servers;
+function fetchTurnServers() {
+  if (Date.now() < turnCache.until) return Promise.resolve(turnCache.servers);
+  if (!turnInflight) turnInflight = loadTurnServers().finally(() => { turnInflight = null; });
+  return turnInflight;
+}
+
+async function loadTurnServers() {
   const servers = [];
+  let failed = false;
   if (process.env.TURN_URLS && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
     servers.push({
       urls: process.env.TURN_URLS.split(',').map(u => u.trim()).filter(Boolean),
@@ -521,122 +585,96 @@ async function fetchTurnServers() {
       if (r.ok) {
         const list = await r.json();
         if (Array.isArray(list)) servers.push(...list.filter(x => String(x.urls).includes('turn')));
-      } else console.warn('⚠️  Metered TURN credentials failed: HTTP', r.status);
+      } else { failed = true; console.warn('⚠️  Metered TURN credentials failed: HTTP', r.status); }
     }
-  } catch (e) { console.warn('⚠️  Metered TURN credentials failed:', e.message); }
+  } catch (e) { failed = true; console.warn('⚠️  Metered TURN credentials failed:', e.message); }
   try {
     if (process.env.CLOUDFLARE_TURN_KEY_ID && process.env.CLOUDFLARE_TURN_API_TOKEN) {
       const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${process.env.CLOUDFLARE_TURN_KEY_ID}/credentials/generate-ice-servers`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_TURN_API_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttl: 86400 }),
+        body: JSON.stringify({ ttl: 3600 }),
         signal: AbortSignal.timeout(4000),
       });
       if (r.ok) {
         const j = await r.json();
         const list = Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers];
         servers.push(...list.filter(x => x && JSON.stringify(x.urls).includes('turn')));
-      } else console.warn('⚠️  Cloudflare TURN credentials failed: HTTP', r.status);
+      } else { failed = true; console.warn('⚠️  Cloudflare TURN credentials failed: HTTP', r.status); }
     }
-  } catch (e) { console.warn('⚠️  Cloudflare TURN credentials failed:', e.message); }
-  turnCache = { at: Date.now(), servers };
+  } catch (e) { failed = true; console.warn('⚠️  Cloudflare TURN credentials failed:', e.message); }
+  // A provider that failed is asked again soon; a good answer is kept 10 minutes.
+  turnCache = { until: Date.now() + (failed ? 30 * 1000 : 10 * 60 * 1000), servers };
   return servers;
 }
 
-app.get('/api/ice', async (_req, res) => {
-  let turn = [];
-  try { turn = await fetchTurnServers(); } catch { /* STUN only */ }
+// Public route: STUN only. TURN credentials cost money and are handed out only
+// over the socket ("get_ice") to the host and the current speaker of a room.
+app.get('/api/ice', (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ iceServers: [...STUN_SERVERS, ...turn], hasTurn: turn.length > 0 });
+  res.json({ iceServers: STUN_SERVERS, hasTurn: false });
 });
+
+// ─── Translation ─────────────────────────────────────────────────────────────
+// Google first (best quality, detects the spoken language), MyMemory second.
+// A caption is never replaced by a service's error message: if nothing usable
+// comes back, the original text is returned.
+const LANG_CODE = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/;
+
+async function translateText(text, target) {
+  const tl = target === 'lb' ? 'de' : target;
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
+    const gRes = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (gRes.ok) {
+      const d = await gRes.json();
+      const translated = Array.isArray(d?.[0]) ? d[0].map(s => (s && s[0]) || '').join('') : '';
+      // Same text back simply means it was already in the listener's language.
+      if (translated) return { translated, source: 'google' };
+    }
+  } catch (e) { console.log('Google translate failed:', e.message); }
+
+  try {
+    const mmTl = target === 'no' ? 'nb' : tl;
+    const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=Autodetect|${mmTl}`,
+      { signal: AbortSignal.timeout(5000) });
+    if (mmRes.ok) {
+      const d = await mmRes.json();
+      const result = d.responseData?.translatedText;
+      const ok = Number(d.responseStatus) === 200 && typeof result === 'string' && result &&
+        !/MYMEMORY WARNING|INVALID (SOURCE|TARGET) LANGUAGE|QUERY LENGTH LIMIT|NO QUERY SPECIFIED/i.test(result);
+      if (ok) return { translated: result, source: 'mymemory' };
+    }
+  } catch (e) { console.log('MyMemory failed:', e.message); }
+
+  return { translated: text, source: 'none' };
+}
 
 // Translation proxy (avoids CORS issues with Google Translate)
 app.post('/api/translate', async (req, res) => {
+  const text = str(req.body?.text, 2000);
+  const target = str(req.body?.target, 12);
+  if (!text || !LANG_CODE.test(target)) return res.status(400).json({ error: 'text and target required' });
   try {
-    const { text, target } = req.body;
-    if (!text || !target) return res.status(400).json({ error: 'text and target required' });
-
-    const tl = target === 'no' ? 'no' : target === 'lb' ? 'de' : target;
-
-    // Try Google Translate first (best quality)
-    try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
-      const gRes = await fetch(url);
-      if (gRes.ok) {
-        const d = await gRes.json();
-        if (d && d[0]) {
-          const translated = d[0].map(s => s[0]).join('');
-          if (translated && translated.toLowerCase() !== text.toLowerCase()) {
-            return res.json({ translated, source: 'google' });
-          }
-        }
-      }
-    } catch (e) { console.log('Google translate failed:', e.message); }
-
-    // Fallback: MyMemory
-    try {
-      const mmTl = target === 'no' ? 'nb' : target === 'lb' ? 'de' : target;
-      const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=aut|${mmTl}&de=speakapp@conference.io`);
-      if (mmRes.ok) {
-        const d = await mmRes.json();
-        const result = d.responseData?.translatedText;
-        if (result && !result.includes('MYMEMORY WARNING') && result.toLowerCase() !== text.toLowerCase()) {
-          return res.json({ translated: result, source: 'mymemory' });
-        }
-      }
-    } catch (e) { console.log('MyMemory failed:', e.message); }
-
-    // All failed
-    res.json({ translated: text, source: 'none' });
+    res.json(await translateText(text, target));
   } catch (e) {
     console.error('Translation error:', e);
-    res.json({ translated: req.body?.text || '', source: 'error' });
+    res.json({ translated: text, source: 'error' });
   }
 });
 
 // Translate original text and then apply profanity filter to the translation
 app.post('/api/translate-filter', async (req, res) => {
+  const text = str(req.body?.text, 2000);
+  const target = str(req.body?.target, 12);
+  if (!text || !LANG_CODE.test(target)) return res.status(400).json({ error: 'text and target required' });
   try {
-    const { text, target } = req.body;
-    if (!text || !target) return res.status(400).json({ error: 'text and target required' });
-
-    const tl = target === 'no' ? 'no' : target === 'lb' ? 'de' : target;
-    let translated = text;
-
-    // Try Google Translate first
-    try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
-      const gRes = await fetch(url);
-      if (gRes.ok) {
-        const d = await gRes.json();
-        if (d && d[0]) {
-          const t = d[0].map(s => s[0]).join('');
-          if (t && t.toLowerCase() !== text.toLowerCase()) translated = t;
-        }
-      }
-    } catch (e) { console.log('Google translate failed:', e.message); }
-
-    // If Google failed, try MyMemory
-    if (translated === text) {
-      try {
-        const mmTl = target === 'no' ? 'nb' : target === 'lb' ? 'de' : target;
-        const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=aut|${mmTl}&de=speakapp@conference.io`);
-        if (mmRes.ok) {
-          const d = await mmRes.json();
-          const result = d.responseData?.translatedText;
-          if (result && !result.includes('MYMEMORY WARNING') && result.toLowerCase() !== text.toLowerCase()) {
-            translated = result;
-          }
-        }
-      } catch (e) { console.log('MyMemory failed:', e.message); }
-    }
-
-    // Apply profanity filter to the translated text
+    const { translated } = await translateText(text, target);
     const { text: filtered, beeped } = filterProfanity(translated);
     res.json({ translated: filtered, beeped, source: 'filtered' });
   } catch (e) {
     console.error('Translate-filter error:', e);
-    res.json({ translated: req.body?.text || '', beeped: false, source: 'error' });
+    res.json({ translated: text, beeped: false, source: 'error' });
   }
 });
 
@@ -718,7 +756,7 @@ app.get('/api/admin/stats', (req, res) => {
 
 function validateRoomMember(socket, roomId) {
   const room = getRoom(roomId);
-  if (!room) return null;
+  if (!room || room.status !== 'active') return null;
   const isHost = socket.id === room.hostSocketId;
   const isAttendee = room.attendees.has(socket.id);
   const isPresenter = socket.isPresenter && socket.roomId === room.id;
@@ -728,27 +766,87 @@ function validateRoomMember(socket, roomId) {
 
 function validateHost(socket, roomId) {
   const room = getRoom(roomId);
-  if (!room || socket.id !== room.hostSocketId) return null;
+  if (!room || room.status !== 'active' || socket.id !== room.hostSocketId) return null;
   return room;
 }
 
 function validateSpeaker(socket, roomId) {
   const room = getRoom(roomId);
-  if (!room || !room.currentSpeaker || room.currentSpeaker.id !== socket.id) return null;
+  if (!room || room.status !== 'active' || !room.currentSpeaker || room.currentSpeaker.id !== socket.id) return null;
   return room;
 }
 
 // ─── Socket.IO handlers ─────────────────────────────────────────────────────
+const HOST_GRACE_MS = 30000; // how long a room waits for a host whose connection dropped
+
+function endRoom(room, reason) {
+  if (!room || room.status === 'ended') return;
+  room.status = 'ended';
+  if (room._hostGraceTimer) { clearTimeout(room._hostGraceTimer); room._hostGraceTimer = null; }
+  io.to(room.id).emit('event_ended', reason ? { roomId: room.id, reason } : { roomId: room.id });
+  // Clean up all socket metadata for this room
+  for (const [sid, meta] of socketMeta) {
+    if (meta.roomId === room.id) socketMeta.delete(sid);
+  }
+  setTimeout(() => rooms.delete(room.id), 5000);
+}
+
+// A guest leaves a room: Exit button, joining another room, or a lost connection.
+function removeAttendee(socketId, room) {
+  room.attendees.delete(socketId);
+  room.pendingJoins?.delete(socketId);
+  room.queue = room.queue.filter(q => q.id !== socketId);
+  if (room.currentSpeaker?.id === socketId) {
+    const speakerName = room.currentSpeaker.name;
+    room.currentSpeaker = null;
+    room.speakerSRActive = false;
+    io.to(room.hostSocketId).emit('speaker_sr_status', { active: false });
+    io.to(room.id).emit('speech_ended', { speakerName });
+  }
+  io.to(room.id).emit('room_data', roomJSON(room));
+}
+
+// Leave whatever room this socket is currently part of (as host or as guest).
+function leaveCurrentRoom(socket, exceptRoomId) {
+  const prev = getRoom(socket.roomId);
+  if (!prev || prev.id === exceptRoomId) return;
+  socket.leave(prev.id);
+  if (prev.hostSocketId === socket.id) {
+    if (prev.status === 'active') endRoom(prev, 'The host left the event');
+  } else if (prev.attendees.has(socket.id)) {
+    removeAttendee(socket.id, prev);
+  }
+  socketMeta.delete(socket.id);
+  socket.roomId = null;
+  socket.isHost = false;
+}
+
 io.on('connection', (socket) => {
   console.log(`🔌 +${socket.id.slice(0, 8)}`);
 
-  socket.on('create_event', (data) => {
+  // One malformed message must never take the server (and every room on it)
+  // down, so every handler runs inside this guard.
+  const on = (ev, fn) => socket.on(ev, (...args) => {
+    const bad = (e) => console.warn(`⚠️  Ignored bad "${ev}" from ${socket.id.slice(0, 6)}: ${e?.message || e}`);
+    try {
+      const r = fn(...args);
+      if (r && typeof r.catch === 'function') r.catch(bad);
+    } catch (e) { bad(e); }
+  });
+
+  on('create_event', (data) => {
+    // One connection hosts one event: starting another closes the previous one.
+    leaveCurrentRoom(socket);
+
     let code = makeCode();
     while (rooms.has(code)) code = makeCode();
 
     const room = {
-      id: code, name: data?.name || 'Untitled', hostSocketId: socket.id,
-      hostName: data?.hostName || 'Host', status: 'active',
+      id: code, name: str(data?.name, 80) || 'Untitled', hostSocketId: socket.id,
+      // Secret known only to the host's browser; needed to take the host seat
+      // again after a reconnect, so nobody else can claim it.
+      hostKey: crypto.randomBytes(16).toString('hex'),
+      hostName: str(data?.hostName, 60) || 'Host', status: 'active',
       queue: [], currentSpeaker: null, attendees: new Map(), transcript: [],
       pendingJoins: new Map(), // waiting room: socketId → { name, linkedin, requestedAt }
       speakerSRActive: false, createdAt: Date.now(),
@@ -760,45 +858,26 @@ io.on('connection', (socket) => {
     socket.roomId = code;
     socket.isHost = true;
     socketMeta.set(socket.id, { roomId: code, role: 'host' });
-    socket.emit('event_created', roomJSON(room));
+    socket.emit('event_created', { ...roomJSON(room), hostKey: room.hostKey });
     console.log(`✅ Event ${code}: "${room.name}"`);
   });
 
-  socket.on('end_event', (roomId) => {
-    const room = getRoom(roomId);
-    if (!room || socket.id !== room.hostSocketId) return;
-    room.status = 'ended';
-    io.to(room.id).emit('event_ended', { roomId: room.id });
-    // Clean up all socket metadata for this room
-    for (const [sid, meta] of socketMeta) {
-      if (meta.roomId === room.id) socketMeta.delete(sid);
-    }
-    setTimeout(() => rooms.delete(room.id), 5000);
+  on('end_event', (roomId) => {
+    const room = validateHost(socket, roomId);
+    if (room) endRoom(room);
   });
 
-  socket.on('join_room_attendee', ({ roomId, user }) => {
+  on('join_room_attendee', ({ roomId, user } = {}) => {
     const room = getRoom(roomId);
     if (!room) return socket.emit('error', 'Room not found. Check the code.');
     if (room.status === 'ended') return socket.emit('error', 'This event has ended');
+    if (socket.id === room.hostSocketId) return; // the host is not a guest of their own event
 
     // ── Network isolation: leave any previous room first ──
-    if (socket.roomId && socket.roomId !== room.id) {
-      const oldRoom = getRoom(socket.roomId);
-      if (oldRoom) {
-        oldRoom.attendees.delete(socket.id);
-        oldRoom.pendingJoins?.delete(socket.id);
-        oldRoom.queue = oldRoom.queue.filter(q => q.id !== socket.id);
-        if (oldRoom.currentSpeaker?.id === socket.id) {
-          oldRoom.currentSpeaker = null;
-          oldRoom.speakerSRActive = false;
-        }
-        socket.leave(socket.roomId);
-        io.to(socket.roomId).emit('room_data', roomJSON(oldRoom));
-      }
-    }
+    leaveCurrentRoom(socket, room.id);
 
-    const userName = user?.name || 'Guest';
-    const userLinkedin = user?.linkedin || '';
+    const userName = str(user?.name, 60) || 'Guest';
+    const userLinkedin = str(user?.linkedin, 200);
 
     // Guests enter directly after submitting the join form.
     room.attendees.set(socket.id, { id: socket.id, name: userName, linkedin: userLinkedin });
@@ -811,8 +890,15 @@ io.on('connection', (socket) => {
     console.log(`✅ ${userName} joined → ${room.id}`);
   });
 
+  // Guest pressed Exit
+  on('leave_room', (roomId) => {
+    const room = getRoom(roomId);
+    if (!room || !room.attendees.has(socket.id)) return;
+    leaveCurrentRoom(socket);
+  });
+
   // ── Host approves a pending join ──
-  socket.on('approve_join', ({ roomId, userId }) => {
+  on('approve_join', ({ roomId, userId } = {}) => {
     const room = validateHost(socket, roomId);
     if (!room) return;
     const pending = room.pendingJoins.get(userId);
@@ -830,7 +916,7 @@ io.on('connection', (socket) => {
   });
 
   // ── Host rejects a pending join ──
-  socket.on('reject_join', ({ roomId, userId }) => {
+  on('reject_join', ({ roomId, userId } = {}) => {
     const room = validateHost(socket, roomId);
     if (!room) return;
     const pending = room.pendingJoins.get(userId);
@@ -846,13 +932,29 @@ io.on('connection', (socket) => {
     console.log(`❌ ${pending.name} rejected from ${room.id}`);
   });
 
-  // Host reconnection — re-claim host seat if socket changed
-  socket.on('host_rejoin', ({ roomId }) => {
+  // Host reconnection — re-claim the host seat after the connection changed.
+  // Allowed only for the same connection coming back, or with the secret key
+  // the host's browser received when it created the event.
+  on('host_rejoin', ({ roomId, hostKey } = {}) => {
     const room = getRoom(roomId);
     if (!room || room.status === 'ended') return socket.emit('error', 'Room not found or ended');
+    const sameSocket = socket.id === room.hostSocketId;
+    const keyOk = typeof hostKey === 'string' && hostKey.length === room.hostKey.length &&
+      crypto.timingSafeEqual(Buffer.from(hostKey), Buffer.from(room.hostKey));
+    if (!sameSocket && !keyOk) {
+      console.warn(`⚠️  host_rejoin refused for ${room.id} from ${socket.id.slice(0, 6)}`);
+      return;
+    }
     // Cancel grace period timer
     if (room._hostGraceTimer) { clearTimeout(room._hostGraceTimer); room._hostGraceTimer = null; }
     room._hostDisconnectedAt = null;
+    // Retire the previous connection so its late "disconnect" cannot end the event
+    const prevId = room.hostSocketId;
+    if (prevId !== socket.id) {
+      const old = io.sockets.sockets.get(prevId);
+      if (old) { old.leave(room.id); old.isHost = false; old.roomId = null; }
+      socketMeta.delete(prevId);
+    }
     // Update host socket
     room.hostSocketId = socket.id;
     socket.join(room.id);
@@ -870,7 +972,7 @@ io.on('connection', (socket) => {
   // Presenter (projection display) — passive observer that joins the socket
   // room so it receives room_data / transcript_update broadcasts, but is NOT
   // counted as an attendee and cannot take the floor.
-  socket.on('presenter_join', ({ roomId }) => {
+  on('presenter_join', ({ roomId } = {}) => {
     const room = getRoom(roomId);
     if (!room) return socket.emit('error', 'Room not found for presenter.');
     if (room.status === 'ended') return socket.emit('error', 'This event has ended');
@@ -880,36 +982,41 @@ io.on('connection', (socket) => {
     console.log(`📺 Presenter display joined ${room.id}`);
   });
 
-  socket.on('join_queue', ({ roomId, user }) => {
+  // Only a guest who is in the room can queue, and always under the name
+  // they joined with.
+  const queueUp = (roomId, question) => {
     const room = getRoom(roomId);
-    if (!room || room.queue.some(q => q.id === socket.id)) return;
-    const attendee = room.attendees.get(socket.id);
-    room.queue.push({ id: socket.id, name: user?.name || 'Guest', question: '', linkedin: attendee?.linkedin || user?.linkedin || '' });
+    const attendee = room?.attendees.get(socket.id);
+    if (!attendee || room.status !== 'active') return;
+    if (room.currentSpeaker?.id === socket.id || room.queue.some(q => q.id === socket.id)) return;
+    room.queue.push({ id: socket.id, name: attendee.name, question, linkedin: attendee.linkedin || '' });
     io.to(room.id).emit('room_data', roomJSON(room));
-  });
+  };
+  on('join_queue', ({ roomId } = {}) => queueUp(roomId, ''));
+  on('rejoin_queue', ({ roomId } = {}) => queueUp(roomId, '(Follow-up)'));
 
-  socket.on('leave_queue', (roomId) => {
+  on('leave_queue', (roomId) => {
     const room = getRoom(roomId);
-    if (!room) return;
+    if (!room || !room.queue.some(q => q.id === socket.id)) return;
     room.queue = room.queue.filter(q => q.id !== socket.id);
     io.to(room.id).emit('room_data', roomJSON(room));
   });
 
-  socket.on('submit_question', ({ roomId, text }) => {
+  on('submit_question', ({ roomId, text } = {}) => {
     const room = getRoom(roomId);
     if (!room) return;
     const entry = room.queue.find(q => q.id === socket.id);
     if (entry) {
       // Apply profanity filter to submitted questions
-      const { text: cleanText } = filterProfanity(text || '');
+      const { text: cleanText } = filterProfanity(str(text, 500));
       entry.question = cleanText;
       io.to(room.id).emit('room_data', roomJSON(room));
     }
   });
 
-  socket.on('grant_floor', ({ roomId, userId }) => {
-    const room = getRoom(roomId);
-    if (!room || room.currentSpeaker || socket.id !== room.hostSocketId) return;
+  on('grant_floor', ({ roomId, userId } = {}) => {
+    const room = validateHost(socket, roomId);
+    if (!room || room.currentSpeaker) return;
     const idx = room.queue.findIndex(q => q.id === userId);
     if (idx < 0) return;
     room.currentSpeaker = room.queue.splice(idx, 1)[0];
@@ -920,9 +1027,11 @@ io.on('connection', (socket) => {
     console.log(`🎤 ${room.currentSpeaker.name} speaking in ${room.id}`);
   });
 
-  socket.on('end_speech', (roomId) => {
+  // A turn is ended by the host or by the speaker themselves — nobody else.
+  on('end_speech', (roomId) => {
     const room = getRoom(roomId);
     if (!room || !room.currentSpeaker) return;
+    if (socket.id !== room.hostSocketId && socket.id !== room.currentSpeaker.id) return;
     const speaker = room.currentSpeaker;
     room.currentSpeaker = null;
     room.speakerSRActive = false;
@@ -933,25 +1042,17 @@ io.on('connection', (socket) => {
     io.to(speaker.id).emit('speech_done_can_rejoin');
   });
 
-  socket.on('rejoin_queue', ({ roomId, user }) => {
-    const room = getRoom(roomId);
-    if (!room || room.queue.some(q => q.id === socket.id)) return;
-    const attendee = room.attendees.get(socket.id);
-    room.queue.push({ id: socket.id, name: user?.name || 'Guest', question: '(Follow-up)', linkedin: attendee?.linkedin || '' });
-    io.to(room.id).emit('room_data', roomJSON(room));
-  });
-
-  socket.on('remove_from_queue', ({ roomId, userId }) => {
-    const room = getRoom(roomId);
-    if (!room || socket.id !== room.hostSocketId) return;
+  on('remove_from_queue', ({ roomId, userId } = {}) => {
+    const room = validateHost(socket, roomId);
+    if (!room || typeof userId !== 'string') return;
     room.queue = room.queue.filter(q => q.id !== userId);
     io.to(userId).emit('removed_from_queue');
     io.to(room.id).emit('room_data', roomJSON(room));
   });
 
-  socket.on('remove_speaker', (roomId) => {
-    const room = getRoom(roomId);
-    if (!room || socket.id !== room.hostSocketId || !room.currentSpeaker) return;
+  on('remove_speaker', (roomId) => {
+    const room = validateHost(socket, roomId);
+    if (!room || !room.currentSpeaker) return;
     const speakerId = room.currentSpeaker.id;
     const speakerName = room.currentSpeaker.name;
     room.currentSpeaker = null;
@@ -962,15 +1063,15 @@ io.on('connection', (socket) => {
     io.to(room.id).emit('room_data', roomJSON(room));
   });
 
-  socket.on('signal_followup', (roomId) => {
-    const room = getRoom(roomId);
-    if (room?.currentSpeaker) {
-      io.to(room.hostSocketId).emit('followup_signal', { speakerName: room.currentSpeaker.name });
-    }
+  // Only the current speaker can ask for a follow-up…
+  on('signal_followup', (roomId) => {
+    const room = validateSpeaker(socket, roomId);
+    if (room) io.to(room.hostSocketId).emit('followup_signal', { speakerName: room.currentSpeaker.name });
   });
 
-  socket.on('followup_response', ({ roomId, approved }) => {
-    const room = getRoom(roomId);
+  // …and only the host can answer it.
+  on('followup_response', ({ roomId, approved } = {}) => {
+    const room = validateHost(socket, roomId);
     if (!room?.currentSpeaker) return;
     if (approved) {
       io.to(room.currentSpeaker.id).emit('followup_approved');
@@ -978,6 +1079,7 @@ io.on('connection', (socket) => {
       const speaker = room.currentSpeaker;
       io.to(speaker.id).emit('followup_declined');
       room.currentSpeaker = null;
+      room.speakerSRActive = false;
       // Re-add speaker to end of queue
       const attendee = room.attendees.get(speaker.id);
       room.queue.push({ id: speaker.id, name: speaker.name, question: '(Follow-up)', linkedin: attendee?.linkedin || speaker.linkedin || '' });
@@ -985,8 +1087,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('send_reaction', ({ roomId, emoji }) => {
-    if (roomId && emoji) io.to(roomId.toUpperCase()).emit('reaction_received', emoji);
+  // Reactions come only from people who are in the room.
+  on('send_reaction', ({ roomId, emoji } = {}) => {
+    const room = validateRoomMember(socket, roomId);
+    const e = str(emoji, 16);
+    if (room && e) io.to(room.id).emit('reaction_received', e);
   });
 
   // ─── WebRTC signaling (room-isolated P2P, strict validation) ─────────
@@ -995,7 +1100,7 @@ io.on('connection', (socket) => {
   // - Answers: ONLY host → specific attendee
   // - ICE: point-to-point within room, verified membership
   // - Audio frames: ONLY currentSpeaker → host
-  socket.on('webrtc_offer', ({ roomId, offer }) => {
+  on('webrtc_offer', ({ roomId, offer } = {}) => {
     const room = validateRoomMember(socket, roomId);
     if (!room) return console.warn(`⚠️ WebRTC offer rejected: ${socket.id.slice(0, 6)} not in ${roomId}`);
     // Only the current speaker sends offers (to the host). Anyone else's offer
@@ -1006,8 +1111,8 @@ io.on('connection', (socket) => {
     io.to(room.hostSocketId).emit('webrtc_offer', { from: socket.id, offer, roomId: room.id });
   });
 
-  socket.on('webrtc_answer', ({ to, answer, roomId }) => {
-    if (!to) return;
+  on('webrtc_answer', ({ to, answer, roomId } = {}) => {
+    if (typeof to !== 'string' || !to) return;
     const room = validateHost(socket, roomId);
     if (!room) return; // only host sends answers
     // Verify target is in this room
@@ -1016,7 +1121,7 @@ io.on('connection', (socket) => {
     io.to(to).emit('webrtc_answer', { from: socket.id, answer });
   });
 
-  socket.on('webrtc_ice', ({ candidate, to, roomId }) => {
+  on('webrtc_ice', ({ candidate, to, roomId } = {}) => {
     if (!candidate) return;
     const room = validateRoomMember(socket, roomId);
     if (!room) return;
@@ -1024,7 +1129,7 @@ io.on('connection', (socket) => {
     const isHost = socket.id === room.hostSocketId;
     if (!isHost && room.currentSpeaker?.id !== socket.id) return; // only the speaker has a link
     const target = isHost ? to : room.hostSocketId; // attendees always send to host
-    if (!target) return;
+    if (typeof target !== 'string' || !target) return;
     // Verify target is in room
     const targetInRoom = target === room.hostSocketId || room.attendees.has(target);
     if (targetInRoom) {
@@ -1033,12 +1138,25 @@ io.on('connection', (socket) => {
   });
 
   // WebRTC renegotiation — attendee requests new offer/answer cycle
-  socket.on('webrtc_renegotiate', ({ roomId }) => {
-    const room = getRoom(roomId);
-    if (!room || !room.currentSpeaker || room.currentSpeaker.id !== socket.id) return;
+  on('webrtc_renegotiate', ({ roomId } = {}) => {
+    const room = validateSpeaker(socket, roomId);
+    if (!room) return;
     // Tell attendee to create a new offer
     io.to(socket.id).emit('webrtc_renegotiate_ack');
     console.log(`🔄 Renegotiation requested in ${roomId}`);
+  });
+
+  // ICE servers for a direct link. TURN credentials (when configured) go only
+  // to the two ends of a live audio link: the host and the current speaker.
+  on('get_ice', async (msg, cb) => {
+    if (typeof cb !== 'function') return;
+    const room = validateRoomMember(socket, msg?.roomId);
+    const allowed = !!room && (socket.id === room.hostSocketId || room.currentSpeaker?.id === socket.id);
+    let turn = [];
+    if (allowed) {
+      try { turn = await fetchTurnServers(); } catch { /* STUN only */ }
+    }
+    cb({ iceServers: [...STUN_SERVERS, ...turn], hasTurn: turn.length > 0 });
   });
 
   // ─── Audio relay (guaranteed path) ───────────────────────────────────
@@ -1046,57 +1164,68 @@ io.on('connection', (socket) => {
   // (strict Wi-Fi, mobile data, no TURN), the phone sends small PCM frames
   // here and we pass them straight to the host. Only the current speaker may
   // send, and frames go only to the host of that speaker's room.
-  socket.on('audio_frame', (frame) => {
+  let frameWindow = 0;
+  let frameCount = 0;
+  on('audio_frame', (frame) => {
     if (!frame || typeof frame !== 'object') return;
     const room = validateSpeaker(socket, frame.roomId);
-    if (!room || !room.hostSocketId) return;
+    if (!room) return;
+    // A frame is 40 ms of 16-bit audio: 1280 bytes at 16 kHz. Refuse anything else.
     const data = frame.data;
-    const size = data ? (data.byteLength ?? data.length ?? 0) : 0;
-    if (!size || size > 16384) return; // one frame is ~1.3 KB; drop anything odd
-    io.to(room.hostSocketId).emit('audio_frame', {
-      seq: Number(frame.seq) || 0,
-      rate: Number(frame.rate) || 16000,
-      data,
-    });
+    if (!Buffer.isBuffer(data) || data.length < 2 || data.length > 4096 || data.length % 2) return;
+    // Real phones send 25 frames a second; cap what one connection can push.
+    const now = Date.now();
+    if (now - frameWindow >= 1000) { frameWindow = now; frameCount = 0; }
+    if (++frameCount > 60) return;
+
+    const seq = Number.isInteger(frame.seq) ? frame.seq : 0;
+    const rate = [8000, 12000, 16000, 24000, 48000].includes(frame.rate) ? frame.rate : 16000;
+    const host = io.sockets.sockets.get(room.hostSocketId);
+    const hostOnline = !!host?.connected;
+    // Sent as an ordinary message: "volatile" would throw away most of a burst
+    // (phones on mobile data deliver frames in bursts). The server stamps each
+    // frame so the host can discard any that arrive old, e.g. frames replayed
+    // after the host's connection dropped and came back.
+    if (hostOnline) host.emit('audio_frame', { seq, rate, t: now, data });
+    // Tell the phone how far its audio has got, so it can hold back on a slow
+    // link instead of letting the delay grow, and can show the truth on screen.
+    if (seq % 5 === 0 || frame.ack === true) socket.emit('audio_ack', { seq, host: hostOnline });
+  });
+
+  // The host stopped receiving the direct link's audio: ask the speaker's
+  // phone to send through the relay right away.
+  on('need_relay', ({ roomId } = {}) => {
+    const room = validateHost(socket, roomId);
+    if (room?.currentSpeaker) io.to(room.currentSpeaker.id).emit('need_relay');
   });
 
   // The speaker's phone reports what its microphone is doing, so the host can
   // see *why* there is no sound (mic blocked, insecure link, relayed, ...).
-  socket.on('speaker_audio_status', (msg) => {
+  on('speaker_audio_status', (msg) => {
     if (!msg || typeof msg !== 'object') return;
     const room = validateSpeaker(socket, msg.roomId);
     if (!room || !room.hostSocketId) return;
-    const allowed = ['starting', 'direct', 'relay', 'insecure', 'mic-denied', 'no-mic', 'mic-error', 'mic-silent', 'mic-ok'];
+    const allowed = ['starting', 'direct', 'relay', 'insecure', 'unsupported', 'mic-denied', 'no-mic', 'mic-error', 'mic-silent', 'mic-ok', 'stalled'];
     if (!allowed.includes(msg.status)) return;
     io.to(room.hostSocketId).emit('speaker_audio_status', { status: msg.status });
     console.log(`🎧 Speaker audio [${room.id}]: ${msg.status}`);
   });
 
-  socket.on('transcript_update', ({ roomId, text, speaker }) => {
-    const room = getRoom(roomId);
-    if (!room) return;
-    const entry = { id: Date.now(), speaker: speaker || room.currentSpeaker?.name || 'Speaker', text, timestamp: Date.now() };
-    room.transcript.push(entry);
-    if (room.transcript.length > 100) room.transcript = room.transcript.slice(-100);
-    io.to(room.id).emit('transcript_update', entry);
-  });
-
   // Guest signals their SpeechRecognition is active (so host mic is suppressed)
-  socket.on('sr_active', ({ roomId, active }) => {
-    const room = getRoom(roomId);
+  on('sr_active', ({ roomId, active } = {}) => {
+    const room = validateSpeaker(socket, roomId);
     if (!room) return;
-    // Only the current speaker can set this flag
-    if (room.currentSpeaker?.id === socket.id) {
-      room.speakerSRActive = !!active;
-      // Notify host so UI can update
-      io.to(room.hostSocketId).emit('speaker_sr_status', { active: room.speakerSRActive });
-      console.log(`🎙️ Speaker SR ${active ? 'ON' : 'OFF'} in ${roomId}`);
-    }
+    room.speakerSRActive = !!active;
+    // Notify host so UI can update
+    io.to(room.hostSocketId).emit('speaker_sr_status', { active: room.speakerSRActive });
+    console.log(`🎙️ Speaker SR ${active ? 'ON' : 'OFF'} in ${room.id}`);
   });
 
-  // Speech-to-text from speaker's phone or host
-  socket.on('transcript_send', ({ roomId, text, speaker }) => {
+  // Speech-to-text from speaker's phone or host. (Captions enter a room only
+  // through here; there is no way for a client to post a ready-made entry.)
+  on('transcript_send', ({ roomId, text, speaker } = {}) => {
     const room = validateRoomMember(socket, roomId);
+    text = str(text, 2000);
     if (!room || !text) return;
 
     // ECHO PREVENTION: Only accept transcripts from authorized sources
@@ -1109,14 +1238,17 @@ io.on('connection', (socket) => {
     // Rule 2: Non-host, non-speaker attendees cannot send transcripts
     if (!isHost && !isSpeaker) return;
 
+    // A speaker's captions always carry the name they joined with
+    const name = isSpeaker ? room.currentSpeaker.name : (str(speaker, 60) || room.currentSpeaker?.name || 'Host');
+
     // Filter profanity
     const { text: cleanText, beeped } = filterProfanity(text);
-    if (beeped) console.log(`🚫 Profanity filtered [${roomId}]: "${text}" → "${cleanText}"`);
-    else console.log(`📝 Transcript [${roomId}]: ${speaker}: ${text}`);
+    if (beeped) console.log(`🚫 Profanity filtered [${room.id}]: "${text}" → "${cleanText}"`);
+    else console.log(`📝 Transcript [${room.id}]: ${name}: ${text}`);
 
     const entry = {
-      id: Date.now(),
-      speaker: speaker || room.currentSpeaker?.name || 'Speaker',
+      id: entryId(),
+      speaker: name,
       text: cleanText,
       originalText: beeped ? text : undefined, // send original for translation only if beeped
       beeped,
@@ -1127,48 +1259,36 @@ io.on('connection', (socket) => {
     io.to(room.id).emit('transcript_update', entry);
   });
 
-  socket.on('disconnect', (reason) => {
+  on('disconnect', (reason) => {
     console.log(`🔌 -${socket.id.slice(0, 8)} (${reason})`);
     const meta = socketMeta.get(socket.id);
     socketMeta.delete(socket.id);
 
-    const roomId = socket.roomId || meta?.roomId;
-    if (!roomId) return;
-    const room = getRoom(roomId);
+    const room = getRoom(socket.roomId || meta?.roomId);
     if (!room) return;
 
     if (socket.isHost || meta?.role === 'host') {
-      // Give host 30s grace period to reconnect before ending event
+      // An old connection of a host who is already back on a new one, or a
+      // room that is already over: nothing to do.
+      if (room.hostSocketId !== socket.id || room.status !== 'active') return;
+      // Give the host a grace period to reconnect before ending the event
+      const goneId = socket.id;
       room._hostDisconnectedAt = Date.now();
       io.to(room.id).emit('host_disconnected');
-      console.log(`⏳ Host grace period started for ${room.id} (30s)`);
+      console.log(`⏳ Host grace period started for ${room.id} (${HOST_GRACE_MS / 1000}s)`);
+      if (room._hostGraceTimer) clearTimeout(room._hostGraceTimer);
       room._hostGraceTimer = setTimeout(() => {
-        // Check if host reconnected (hostSocketId would have changed)
-        if (room._hostDisconnectedAt && room.status === 'active') {
-          room.status = 'ended';
-          io.to(room.id).emit('event_ended', { reason: 'Host disconnected' });
-          for (const [sid, m] of socketMeta) {
-            if (m.roomId === room.id) socketMeta.delete(sid);
-          }
-          setTimeout(() => rooms.delete(room.id), 5000);
+        room._hostGraceTimer = null;
+        // Still nobody back in the host seat?
+        if (room.hostSocketId === goneId && room._hostDisconnectedAt && room.status === 'active') {
+          endRoom(room, 'Host disconnected');
           console.log(`❌ Host didn't return, ending ${room.id}`);
         }
-      }, 30000);
-    } else if (socket.isPresenter) {
-      // Presenters just leave silently
-    } else {
-      room.attendees.delete(socket.id);
-      room.pendingJoins?.delete(socket.id);
-      room.queue = room.queue.filter(q => q.id !== socket.id);
-      if (room.currentSpeaker?.id === socket.id) {
-        const speakerName = room.currentSpeaker.name;
-        room.currentSpeaker = null;
-        room.speakerSRActive = false;
-        io.to(room.hostSocketId).emit('speaker_sr_status', { active: false });
-        io.to(room.id).emit('speech_ended', { speakerName });
-      }
-      io.to(room.id).emit('room_data', roomJSON(room));
+      }, HOST_GRACE_MS);
+    } else if (room.attendees.has(socket.id) || room.pendingJoins?.has(socket.id)) {
+      removeAttendee(socket.id, room);
     }
+    // Presenters just leave silently
   });
 });
 
@@ -1185,26 +1305,33 @@ app.get('*', (req, res) => {
 // ─── Start ───────────────────────────────────────────────────────────────────
 function startLocalHttps() {
   if (!WANT_LOCAL_HTTPS) return;
-  const cert = loadLocalCert();
-  if (!cert) return;
-  const httpsServer = https.createServer(cert, app);
-  httpsServer.on('error', (e) => {
+  // Local https is a convenience for testing with phones on the same Wi-Fi.
+  // Whatever goes wrong here, the normal http server keeps running.
+  try {
+    const cert = loadLocalCert();
+    if (!cert) return;
+    const httpsServer = https.createServer(cert, app);
+    httpsServer.on('error', (e) => {
+      localHttpsReady = false;
+      console.warn(`⚠️  Local https port ${HTTPS_PORT} unavailable (${e.code || e.message}). Phones on Wi-Fi will not get microphone access; set HTTPS_PORT to a free port.`);
+    });
+    io.attach(httpsServer);
+    httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+      localHttpsReady = true;
+      console.log(`🔒 Local https for phones on this Wi-Fi: https://${lanIP() || 'localhost'}:${HTTPS_PORT}`);
+      console.log('   (phones show a one-time "connection is not private" warning:');
+      console.log('    Chrome: Advanced → Proceed.  iPhone Safari: Show Details → visit this website)\n');
+    });
+  } catch (e) {
     localHttpsReady = false;
-    console.warn(`⚠️  Local https port ${HTTPS_PORT} unavailable (${e.code || e.message}). Phones on Wi-Fi will not get microphone access; set HTTPS_PORT to a free port.`);
-  });
-  io.attach(httpsServer);
-  httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
-    localHttpsReady = true;
-    const ip = lanIPs()[0];
-    console.log(`🔒 Local https for phones on this Wi-Fi: https://${ip || 'localhost'}:${HTTPS_PORT}`);
-    console.log('   (phones show a one-time "connection is not private" warning — tap Advanced → Proceed)\n');
-  });
+    console.warn('⚠️  Local https could not start (delete the .certs folder and restart to rebuild it):', e.message);
+  }
 }
 
 seedAdmin().then(() => {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`\n🎤 SpeakApp running on port ${PORT}`);
     console.log(`   Host dashboard on this computer: http://localhost:${PORT}\n`);
-    startLocalHttps();
+    detectPrimaryIP().then(startLocalHttps);
   });
 });

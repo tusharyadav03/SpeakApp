@@ -25,6 +25,7 @@ export function AuthProvider({ children }) {
     if (!r.ok) throw new Error(d.error);
     try { localStorage.setItem("sa_token", d.token); } catch {}
     setToken(d.token); setUser(d.user);
+    return d.user;
   };
 
   const register = async (name, email, pw) => {
@@ -33,6 +34,7 @@ export function AuthProvider({ children }) {
     if (!r.ok) throw new Error(d.error);
     try { localStorage.setItem("sa_token", d.token); } catch {}
     setToken(d.token); setUser(d.user);
+    return d.user;
   };
 
   const logout = () => { try { localStorage.removeItem("sa_token"); } catch {} setToken(null); setUser(null); };

@@ -170,9 +170,11 @@ export const QR = ({ value, size = 200 }) => (
 /* ─────────────────────────────────────────────────────────────
    Status banner  —  socket connection indicator
    ───────────────────────────────────────────────────────────── */
-export const Status = ({ ok }) => (
+export const Status = ({ ok, inline = false }) => (
   <div
-    className={`fixed top-4 right-4 z-50 px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm border ${
+    className={`${
+      inline ? "shrink-0" : "fixed top-4 right-4 z-50 shadow-sm"
+    } px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-2 border ${
       ok ? "" : "animate-pulse"
     }`}
     style={{

@@ -1,13 +1,14 @@
 // ─── WebRTC configuration ────────────────────────────────────────────────────
 // The speaker's phone tries a direct WebRTC link to the host first (lowest
-// latency). STUN is always available; TURN is optional and comes from the
-// server (/api/ice) when the deployment has TURN credentials configured.
+// latency). STUN is always available; TURN is optional and is handed out by
+// the server only to the two ends of a live link (the host and the current
+// speaker), over the socket, when the deployment has TURN configured.
 //
 // A direct link is NOT guaranteed (strict Wi-Fi, mobile data, no TURN). When it
 // does not come up, audio is relayed through the app's own server instead —
 // see audioRelay.js — so the host always hears the guest.
 
-import { API } from "./api";
+import { getSocket } from "./socket";
 
 const STUN_ONLY = [
   { urls: "stun:stun.cloudflare.com:3478" },
@@ -20,36 +21,27 @@ const BASE = {
   iceCandidatePoolSize: 2,
 };
 
-let cached = { at: 0, iceServers: STUN_ONLY, hasTurn: false };
-let inflight = null;
+// Only an answer that includes TURN is worth remembering (for 5 minutes).
+let cached = null;
 
-async function refresh() {
-  try {
-    const r = await fetch(`${API}/api/ice`, { cache: "no-store" });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const j = await r.json();
-    if (Array.isArray(j.iceServers) && j.iceServers.length) {
-      cached = { at: Date.now(), iceServers: j.iceServers, hasTurn: !!j.hasTurn };
-    }
-  } catch (e) {
-    console.warn("ICE config fetch failed, using STUN only:", e.message);
-    cached = { ...cached, at: Date.now() };
+/**
+ * RTCPeerConnection config for a link in `roomId`.
+ * Never rejects; waits at most ~1.5 s for the server, then uses STUN only.
+ */
+export async function getIceConfig(roomId) {
+  if (cached && Date.now() - cached.at < 5 * 60 * 1000)
+    return { ...BASE, iceServers: cached.iceServers };
+  const sk = getSocket();
+  const res = await new Promise((resolve) => {
+    if (!roomId || !sk.connected) return resolve(null);
+    sk.timeout(1500).emit("get_ice", { roomId }, (err, r) => resolve(err ? null : r));
+  });
+  if (res && Array.isArray(res.iceServers) && res.iceServers.length) {
+    if (res.hasTurn) cached = { at: Date.now(), iceServers: res.iceServers };
+    return { ...BASE, iceServers: res.iceServers };
   }
-  return cached;
+  return { ...BASE, iceServers: STUN_ONLY };
 }
-
-/** RTCPeerConnection config. Never rejects; waits at most ~1.5 s for the server. */
-export async function getIceConfig() {
-  const fresh = Date.now() - cached.at < 5 * 60 * 1000;
-  if (!fresh) {
-    if (!inflight) inflight = refresh().finally(() => { inflight = null; });
-    await Promise.race([inflight, new Promise((res) => setTimeout(res, 1500))]);
-  }
-  return { ...BASE, iceServers: cached.iceServers };
-}
-
-// Warm the cache as soon as the app loads.
-getIceConfig();
 
 // ─── Opus tuning ─────────────────────────────────────────────────────────────
 // Turn on Opus forward error correction so short packet loss is concealed.

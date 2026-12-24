@@ -102,6 +102,55 @@ h1, h2, h3, h4, h5, h6 {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%25' height='100%25' filter='url(%23n)' opacity='0.9'/></svg>");
 }
 
+/* ─────────────── Loading screen ───────────────
+   The logo's seven waveform bars, speaking. Used by pages/LoadingPage.jsx and
+   by the first-paint markup in index.html (keep the two in step). */
+.sa-loading {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--soft);
+  color: var(--ink);
+  text-align: center;
+}
+.sa-loading-mark {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 92px;
+}
+.sa-loading-mark span {
+  width: 9px;
+  border-radius: 99px;
+  background: linear-gradient(#b08fd8, #5b8def 50%, #2dd4d4);
+  transform-origin: center;
+  animation: saSpeak 1.3s ease-in-out infinite;
+  will-change: transform;
+}
+@keyframes saSpeak {
+  0%, 100% { transform: scaleY(0.42); opacity: 0.55; }
+  45%      { transform: scaleY(1);   opacity: 1; }
+}
+.sa-loading-name {
+  margin: 26px 0 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 22px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.sa-loading-name span { color: var(--accent); }
+.sa-loading-msg {
+  margin: 8px 0 0;
+  min-height: 1.55em;
+  font-size: 14px;
+  color: var(--muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .live-ring, .float-up, .ticker-track, .animate-slide-up { animation: none !important; }
+  .live-ring, .float-up, .ticker-track, .animate-slide-up, .sa-loading-mark span { animation: none !important; }
 }
