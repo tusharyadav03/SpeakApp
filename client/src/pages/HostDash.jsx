@@ -21,10 +21,19 @@ import { getSocket, onConnState } from "../config/socket";
 import { getIceConfig, optimizeSDP, getConnectionStats } from "../config/webrtc";
 import {
   RelayPlayer,
+  MicTap,
   watchStreamLevel,
   unlockAudio,
   installAutoUnlock,
 } from "../config/audioRelay";
+import {
+  CaptionEngine,
+  CAPTION_MODELS,
+  captionQuality,
+  setCaptionQuality,
+} from "../config/captions";
+import { langName } from "../config/languages";
+import { useCaptionFeed } from "../hooks/useCaptions";
 import { useJoinBase, JOIN_MODE_NOTE } from "../config/joinUrl";
 import {
   Logo,
@@ -57,6 +66,13 @@ const GUEST_AUDIO_PROBLEM = {
     `${n}'s microphone is sending silence (a phone call or another app may be using it).`,
 };
 
+// Languages the standard caption model handles well. For the others the host
+// is told that the high-accuracy model does a better job.
+const STANDARD_IS_GOOD = new Set([
+  "en", "es", "fr", "de", "it", "pt", "nl", "ru", "pl", "ca", "sv", "tr", "ja",
+  "ko", "zh", "id", "uk", "no", "fi", "da", "cs", "ro", "el", "hu", "ms",
+]);
+
 function AudioStatus({ status }) {
   const tones = {
     good: { color: "var(--live)", bg: "color-mix(in oklab, var(--live) 12%, white)", border: "color-mix(in oklab, var(--live) 30%, white)" },
@@ -83,9 +99,14 @@ export default function HostDash({ room, onEnd }) {
   const [rxns, setRxns] = useState([]);
   const [audioOn, setAudioOn] = useState(true);
   const [audioBlocked, setAudioBlocked] = useState(false);
-  const [transcript, setTranscript] = useState([]);
-  const [transcribing, setTranscribing] = useState(false);
-  const [speakerSR, setSpeakerSR] = useState(false);
+  // Live captions: {state: 'off'|'loading'|'ready'|'error', pct, message, quality}
+  const [cap, setCap] = useState({ state: "off" });
+  // Language the current speaker is being captioned in (null = not known yet)
+  const [capLang, setCapLang] = useState(null);
+  const [quality, setQuality] = useState(captionQuality);
+  // Caption the host's own microphone while nobody else is speaking
+  const [hostMic, setHostMic] = useState(false);
+  const [hostMicErr, setHostMicErr] = useState(null);
   const [connState, setConnState] = useState("connected");
   // How the speaker's voice is arriving: 'direct' (WebRTC) | 'relay' (via server) | null
   const [audioPath, setAudioPath] = useState(null);
@@ -102,10 +123,13 @@ export default function HostDash({ room, onEnd }) {
   const player = useRef(null);
   const levelWatch = useRef(null);
   const audioOnRef = useRef(true);
-  const recognition = useRef(null);
+  const engine = useRef(null);
+  const capTap = useRef(null); // reads the speaker's direct audio for captions
+  const capPath = useRef(null); // which path carries the voice right now
   const iceCandidateBuffer = useRef([]);
   const remoteDescSet = useRef(false);
   const s = useRef(getSocket());
+  const { transcript, interim } = useCaptionFeed(s.current, 50);
 
   // Track connection state
   useEffect(() => onConnState(setConnState), []);
@@ -138,96 +162,149 @@ export default function HostDash({ room, onEnd }) {
     }
   };
 
-  /* ────────────── host SR (moderator mic) ────────────── */
-  const startTranscription = useCallback(() => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      alert("Speech recognition is not supported in this browser. Try Chrome.");
-      return;
-    }
-    if (recognition.current) return;
-
-    let errorRetries = 0;
-    const MAX_RETRIES = 5;
-
-    const recog = new SR();
-    recog.continuous = true;
-    recog.interimResults = false;
-    recog.lang = "en-US";
-    recog.maxAlternatives = 1;
-
-    recog.onresult = (event) => {
-      errorRetries = 0; // reset on successful result
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          const text = event.results[i][0].transcript.trim();
-          if (text) {
-            s.current.emit("transcript_send", {
-              roomId: room.id,
-              speaker: room.currentSpeaker?.name || "Host",
-              text,
-            });
-          }
-        }
-      }
-    };
-
-    recog.onerror = (e) => {
-      if (["no-speech", "audio-capture", "network"].includes(e.error)) {
-        errorRetries++;
-        if (errorRetries > MAX_RETRIES) {
-          console.warn("SR max retries reached, stopping");
-          recognition.current = null;
-          setTranscribing(false);
-          return;
-        }
-        setTimeout(() => {
-          try {
-            if (recognition.current === recog) recog.start();
-          } catch {}
-        }, 500 + errorRetries * 200);
-      }
-      if (e.error === "not-allowed") {
-        recognition.current = null;
-        setTranscribing(false);
-        alert("Microphone permission needed for live transcription.");
-      }
-    };
-
-    recog.onend = () => {
-      if (recognition.current === recog) {
-        try {
-          recog.start();
-        } catch {}
-      }
-    };
-
-    try {
-      recog.start();
-      recognition.current = recog;
-      setTranscribing(true);
-    } catch (err) {
-      console.error("Failed to start transcription:", err);
-    }
-  }, [room.id, room.currentSpeaker?.name]);
-
-  const stopTranscription = useCallback(() => {
-    if (recognition.current) {
-      const recog = recognition.current;
-      recognition.current = null;
-      try {
-        recog.stop();
-      } catch {}
-      setTranscribing(false);
-    }
+  /* ────────────── live captions ──────────────
+     The speech model runs in this browser and listens to the audio that is
+     already arriving from the speaker's phone (see config/captions.js). */
+  const attachCapTap = useCallback(() => {
+    const ms = remoteStream.current;
+    if (!ms || capTap.current || !engine.current?.running) return;
+    const tap = new MicTap(ms, {
+      onFrame: (pcm, rate) => {
+        // While the relay carries the voice, the direct stream is silent.
+        if (capPath.current !== "relay") engine.current?.pushPCM(pcm, rate);
+      },
+    });
+    tap.sending = true;
+    capTap.current = tap;
+    tap.start().catch(() => {});
   }, []);
 
-  const hasPermission = useRef(false);
+  const detachCapTap = useCallback(() => {
+    capTap.current?.stop();
+    capTap.current = null;
+  }, []);
+
+  const startCaptions = useCallback(
+    (q) => {
+      if (engine.current) return;
+      unlockAudio();
+      const eng = new CaptionEngine({
+        onStatus: (st) => {
+          if (engine.current !== eng) return;
+          if (st.state === "error") engine.current = null; // allow another try
+          setCap(st);
+          if (st.state === "ready") attachCapTap();
+        },
+        onCaption: (c) =>
+          s.current.emit("transcript_send", {
+            roomId: room.id,
+            speaker: c.speaker?.name,
+            text: c.text,
+            lang: c.lang,
+            interim: c.interim,
+            seg: c.seg,
+          }),
+        onLanguage: (l) => {
+          if (engine.current === eng) setCapLang(l);
+        },
+      });
+      engine.current = eng;
+      eng.start(q);
+      try { localStorage.setItem("sa_captions", "1"); } catch {}
+    },
+    [room.id, attachCapTap],
+  );
+
+  const stopCaptions = useCallback(
+    (forget = true) => {
+      const eng = engine.current;
+      engine.current = null;
+      eng?.stop();
+      detachCapTap();
+      setCap({ state: "off" });
+      setCapLang(null);
+      setHostMic(false);
+      if (forget) {
+        try { localStorage.removeItem("sa_captions"); } catch {}
+      }
+    },
+    [detachCapTap],
+  );
+
+  const changeQuality = (q) => {
+    setQuality(q);
+    setCaptionQuality(q);
+    if (engine.current) {
+      stopCaptions(false);
+      startCaptions(q);
+    }
+  };
+
+  // A host who used captions before gets them again without asking (the model
+  // is already stored in the browser, so nothing big is downloaded).
   useEffect(() => {
-    if (room.currentSpeaker && recognition.current) stopTranscription();
-    // Reset guest SR status when speaker changes
-    if (!room.currentSpeaker) setSpeakerSR(false);
-  }, [room.currentSpeaker?.id, stopTranscription]);
+    let wanted = false;
+    try { wanted = localStorage.getItem("sa_captions") === "1"; } catch {}
+    if (wanted) startCaptions();
+    return () => {
+      const eng = engine.current;
+      engine.current = null;
+      eng?.stop();
+      capTap.current?.stop();
+      capTap.current = null;
+    };
+  }, []);
+
+  // Tell the engine whose voice it is hearing: the guest who has the floor,
+  // or the host (if they asked for their own microphone to be captioned).
+  const capWho = room.currentSpeaker
+    ? { id: room.currentSpeaker.id, name: room.currentSpeaker.name, lang: room.currentSpeaker.lang || "" }
+    : hostMic
+      ? { id: "host", name: "Host", lang: "" }
+      : null;
+  useEffect(() => {
+    const eng = engine.current;
+    if (!eng?.running) return;
+    setCapLang(null);
+    eng.setSpeaker(capWho ? { id: capWho.id, name: capWho.name } : null, capWho?.lang);
+  }, [cap.state, capWho?.id, capWho?.name, capWho?.lang]);
+
+  // The host's own microphone, only while no guest is speaking.
+  const guestLive = !!room.currentSpeaker;
+  useEffect(() => {
+    if (!hostMic || guestLive || cap.state !== "ready") return;
+    let cancelled = false;
+    let tap = null;
+    let stream = null;
+    (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        tap = new MicTap(stream, {
+          onFrame: (pcm, rate) => engine.current?.pushPCM(pcm, rate),
+        });
+        tap.sending = true;
+        await tap.start();
+        if (cancelled) tap.stop();
+        else setHostMicErr(null);
+      } catch (e) {
+        if (cancelled) return;
+        console.warn("Host microphone unavailable:", e?.message || e);
+        setHostMic(false);
+        setHostMicErr("Allow the microphone in this browser to caption your own voice.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      tap?.stop();
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+  }, [hostMic, guestLive, cap.state]);
 
   /* ────────────── socket + webrtc wiring ────────────── */
   useEffect(() => {
@@ -242,6 +319,7 @@ export default function HostDash({ room, onEnd }) {
       const relayLive = !!pl && (quick ? pl.activeWithin(160) : pl.active);
       const path = relayLive ? "relay" : pcConnected.current ? "direct" : null;
       if (audio.current) audio.current.muted = !audioOnRef.current || relayLive;
+      capPath.current = path;
       setAudioPath((p) => (p === path ? p : path));
     };
     const pathTimer = setInterval(syncAudioPath, 120);
@@ -277,22 +355,11 @@ export default function HostDash({ room, onEnd }) {
     }, 500);
 
     const onFollowup = ({ speakerName }) => setFollowUp(speakerName);
-    const onSpeakerSR = ({ active }) => {
-      setSpeakerSR(active);
-      // Auto-stop host transcription when guest starts self-transcribing
-      if (active && recognition.current) {
-        const r = recognition.current;
-        recognition.current = null;
-        try { r.stop(); } catch {}
-        setTranscribing(false);
-      }
-    };
     const onReaction = (emoji) => {
       const id = Date.now() + Math.random();
       setRxns((p) => [...p, { id, emoji, left: Math.random() * 80 + 10 }]);
       setTimeout(() => setRxns((p) => p.filter((r) => r.id !== id)), 3500);
     };
-    const onTranscript = (e) => setTranscript((p) => [...p.slice(-49), e]);
 
     const onOffer = async ({ from, offer }) => {
       try {
@@ -319,6 +386,8 @@ export default function HostDash({ room, onEnd }) {
           el.srcObject = ms;
           levelWatch.current?.stop();
           levelWatch.current = watchStreamLevel(ms);
+          detachCapTap();
+          attachCapTap();
           if (!audioOnRef.current) {
             // Host muted the monitor on purpose: keep it muted.
             el.muted = true;
@@ -396,6 +465,8 @@ export default function HostDash({ room, onEnd }) {
         player.current.setMuted(!audioOnRef.current);
       }
       player.current.feed(frame);
+      // Captions hear every relayed frame, including ones played late.
+      engine.current?.pushPCM(frame.data, frame.rate);
       syncAudioPath();
     };
 
@@ -409,9 +480,7 @@ export default function HostDash({ room, onEnd }) {
 
     const subs = [
       ["followup_signal", onFollowup],
-      ["speaker_sr_status", onSpeakerSR],
       ["reaction_received", onReaction],
-      ["transcript_update", onTranscript],
       ["webrtc_offer", onOffer],
       ["webrtc_ice", onIce],
       ["audio_frame", onAudioFrame],
@@ -434,11 +503,7 @@ export default function HostDash({ room, onEnd }) {
       levelWatch.current = null;
       player.current?.stop();
       player.current = null;
-      if (recognition.current) {
-        const r = recognition.current;
-        recognition.current = null;
-        try { r.stop(); } catch {}
-      }
+      detachCapTap();
     };
   }, [room?.id]);
 
@@ -468,6 +533,7 @@ export default function HostDash({ room, onEnd }) {
       relayAsked.current = false;
       levelWatch.current?.stop();
       levelWatch.current = null;
+      detachCapTap();
       player.current?.reset();
       remoteStream.current = null;
       if (audio.current) audio.current.srcObject = null;
@@ -504,6 +570,19 @@ export default function HostDash({ room, onEnd }) {
   const getLevel = () =>
     Math.max(levelWatch.current?.level || 0, player.current?.active ? player.current.level : 0);
   const presenterUrl = `${window.location.origin}?presenter=${room.id}`;
+  const capNote =
+    cap.state !== "ready" || !room.currentSpeaker ? null : (
+      <p className="text-xs mb-4" style={{ color: "var(--muted)" }} data-testid="caption-note">
+        {capLang
+          ? `Captions: ${langName(capLang)} ${room.currentSpeaker.lang ? "(chosen by the speaker)" : "(detected)"}`
+          : "Captions: listening for the language…"}
+        {capLang && cap.quality === "base" && !STANDARD_IS_GOOD.has(capLang) && (
+          <span className="block mt-0.5">
+            For better {langName(capLang)} captions, choose "High accuracy" between speakers.
+          </span>
+        )}
+      </p>
+    );
   const currentSpeaker = room.currentSpeaker;
 
   return (
@@ -640,29 +719,92 @@ export default function HostDash({ room, onEnd }) {
         </div>
       )}
 
-      {/* ────────── Host self-transcribe prompt (only between speakers) ────────── */}
-      {!room.currentSpeaker && !transcribing && !speakerSR && (
+      {/* ────────── Live captions: offer / progress / own microphone ────────── */}
+      {(cap.state !== "ready" || !room.currentSpeaker) && (
         <div
-          className="px-4 py-2.5 flex items-center justify-center gap-4 shrink-0 border-b"
+          className="px-4 py-2.5 flex items-center justify-center flex-wrap gap-x-4 gap-y-2 shrink-0 border-b"
           style={{
-            background: "color-mix(in oklab, var(--accent) 10%, white)",
-            color: "var(--ink)",
-            borderColor: "color-mix(in oklab, var(--accent) 22%, white)",
+            background:
+              cap.state === "error"
+                ? "#fef3c7"
+                : "color-mix(in oklab, var(--accent) 10%, white)",
+            color: cap.state === "error" ? "#92400e" : "var(--ink)",
+            borderColor:
+              cap.state === "error"
+                ? "#fde68a"
+                : "color-mix(in oklab, var(--accent) 22%, white)",
           }}
+          data-testid="captions-banner"
+          data-state={cap.state}
         >
-          <span className="font-medium text-sm">
-            🎙️ Transcribe your own mic (between speakers)
-          </span>
-          <Btn
-            v="accent"
-            sz="xs"
-            onClick={() => {
-              hasPermission.current = true;
-              startTranscription();
-            }}
-          >
-            Start my mic
-          </Btn>
+          {cap.state === "off" && (
+            <>
+              <span className="font-medium text-sm">
+                💬 Live captions, translated for every guest (one-time download, about{" "}
+                {CAPTION_MODELS[quality].mb} MB)
+              </span>
+              <Btn v="accent" sz="xs" onClick={() => startCaptions(quality)}>
+                Turn on captions
+              </Btn>
+            </>
+          )}
+          {cap.state === "loading" && (
+            <span className="font-medium text-sm" role="status">
+              Getting live captions ready… {cap.pct || 0}%
+            </span>
+          )}
+          {cap.state === "error" && (
+            <>
+              <span className="font-medium text-sm" role="alert">
+                {cap.message || "Live captions could not start."}
+              </span>
+              <Btn v="primary" sz="xs" onClick={() => startCaptions(quality)}>
+                Try again
+              </Btn>
+            </>
+          )}
+          {cap.state === "ready" && quality === "small" && cap.quality === "base" && (
+            <span className="text-xs w-full text-center" style={{ color: "var(--muted)" }}>
+              High accuracy needs a newer graphics card than this computer has, so the standard captions are in use.
+            </span>
+          )}
+          {cap.state === "ready" && (
+            <>
+              <span className="font-medium text-sm">
+                {hostMic
+                  ? "🎙️ Your microphone is being captioned until a guest speaks"
+                  : hostMicErr || "🎙️ Caption your own microphone between speakers"}
+              </span>
+              <Btn
+                v={hostMic ? "outline" : "accent"}
+                sz="xs"
+                onClick={() => {
+                  setHostMicErr(null);
+                  setHostMic((v) => !v);
+                }}
+              >
+                {hostMic ? "Stop my mic" : "Start my mic"}
+              </Btn>
+            </>
+          )}
+          {(cap.state === "off" || cap.state === "ready") && (
+            <label className="text-xs flex items-center gap-1.5" style={{ color: "var(--muted)" }}>
+              Accuracy
+              <select
+                value={quality}
+                onChange={(e) => changeQuality(e.target.value)}
+                className="text-xs rounded-md border px-1.5 py-1 bg-white"
+                style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                title="High accuracy is better for Hindi, Arabic and many other languages, but is a bigger download and needs a fast computer"
+              >
+                {Object.entries(CAPTION_MODELS).map(([k, m]) => (
+                  <option key={k} value={k}>
+                    {m.label} ({m.mb} MB)
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       )}
 
@@ -710,31 +852,36 @@ export default function HostDash({ room, onEnd }) {
             {audioOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
           </Btn>
           <Btn
-            v={transcribing ? "live" : speakerSR ? "accent" : "outline"}
+            v={cap.state === "ready" ? "live" : "outline"}
             sz="xs"
-            disabled={speakerSR || (!room.currentSpeaker && !transcribing)}
-            title={speakerSR ? "Guest is self-transcribing (using their mic)" : "Transcribe using your mic"}
+            disabled={cap.state === "loading"}
+            data-testid="captions-toggle"
+            data-state={cap.state}
+            data-lang={capLang || ""}
+            title={
+              cap.state === "ready"
+                ? "Live captions are on. Click to turn them off."
+                : cap.state === "loading"
+                  ? "Getting live captions ready…"
+                  : "Turn on live captions and translation"
+            }
             onClick={() => {
-              if (transcribing) stopTranscription();
-              else if (room.currentSpeaker && !speakerSR) {
-                hasPermission.current = true;
-                startTranscription();
-              }
+              if (cap.state === "ready") stopCaptions();
+              else if (cap.state !== "loading") startCaptions(quality);
             }}
           >
             <MessageSquare size={14} />
-            {speakerSR ? (
-              <>
-                <Dot kind="live" pulse size={6} />
-                <span className="hidden sm:inline">Guest mic</span>
-              </>
-            ) : transcribing ? (
+            {cap.state === "ready" ? (
               <>
                 <Dot kind="ink" size={6} />
-                <span className="hidden sm:inline">Live</span>
+                <span className="hidden sm:inline">
+                  {capLang && capWho ? langName(capLang) : "Captions on"}
+                </span>
               </>
+            ) : cap.state === "loading" ? (
+              <span>{cap.pct || 0}%</span>
             ) : (
-              <span className="hidden sm:inline">Transcript</span>
+              <span className="hidden sm:inline">Captions</span>
             )}
           </Btn>
           <Btn
@@ -944,6 +1091,7 @@ export default function HostDash({ room, onEnd }) {
                 <LevelMeter getLevel={getLevel} color="var(--live)" height={40} bars={36} />
               </div>
               <AudioStatus status={audioStatus} />
+              {capNote}
               <div
                 className="pt-4 flex items-center justify-center gap-3 border-t"
                 style={{ borderColor: "var(--line)" }}
@@ -1030,7 +1178,7 @@ export default function HostDash({ room, onEnd }) {
           className="w-[420px] shrink-0 rounded-[14px] border flex flex-col overflow-hidden hidden lg:flex"
           style={{ background: "var(--paper)", borderColor: "var(--line)" }}
         >
-          <TranscriptPanel transcript={transcript} compact />
+          <TranscriptPanel transcript={transcript} interim={interim} compact />
         </aside>
       </div>
 
@@ -1062,6 +1210,7 @@ export default function HostDash({ room, onEnd }) {
               </div>
               <div className="mt-2">
                 <AudioStatus status={audioStatus} />
+              {capNote}
               </div>
             </div>
           ) : (
@@ -1126,7 +1275,7 @@ export default function HostDash({ room, onEnd }) {
           </Card>
         )}
 
-        <TranscriptPanel transcript={transcript} compact />
+        <TranscriptPanel transcript={transcript} interim={interim} compact />
       </div>
     </div>
   );

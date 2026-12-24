@@ -1,16 +1,23 @@
 import React, { useState, useEffect, useRef } from "react";
 import { MessageSquare, Volume2, VolumeX, Globe } from "lucide-react";
-import { LANGUAGES } from "../config/languages";
-import { translateText, translateAndFilter } from "../services/translation";
+import { langLabel, langName } from "../config/languages";
 import { playBeep, speakText, stopAllTTS } from "../services/tts";
+import { useCaptionLang, useTranslations, useInterim, spokenLang } from "../hooks/useCaptions";
 import LangSelect from "./LangSelect";
 
-export default function TranscriptPanel({ transcript, compact = false }) {
-  const [lang, setLang] = useState("en");
-  const [translated, setTranslated] = useState({});
+/**
+ * Captions for the room, shown in the reader's own language.
+ * @param {{transcript: object[], interim?: object|null, compact?: boolean}} props
+ *   transcript  finished captions (oldest first)
+ *   interim     the sentence still being spoken, if any
+ */
+export default function TranscriptPanel({ transcript, interim = null, compact = false }) {
+  const [lang, setLang] = useCaptionLang();
   const [audioOn, setAudioOn] = useState(false);
-  const spokenIds = useRef(new Set());
+  const spoken = useRef(new Set());
   const scrollRef = useRef(null);
+  const translationOf = useTranslations(transcript, lang);
+  const live = useInterim(interim, lang);
 
   // Preload voices
   useEffect(() => {
@@ -21,84 +28,67 @@ export default function TranscriptPanel({ transcript, compact = false }) {
     }
   }, []);
 
-  // Auto-scroll
+  const last = transcript[transcript.length - 1];
+  const lastText = last ? translationOf(last) : undefined;
+
+  // Keep the newest caption in view
   useEffect(() => {
-    setTimeout(() => {
+    const t = setTimeout(() => {
       if (scrollRef.current)
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }, 50);
-  }, [transcript, translated]);
+    return () => clearTimeout(t);
+  }, [transcript.length, lastText, live?.text]);
 
   // Play beep when profanity is detected
   const lastBeepId = useRef(null);
   useEffect(() => {
-    if (transcript.length === 0) return;
-    const last = transcript[transcript.length - 1];
-    if (last.beeped && last.id !== lastBeepId.current) {
+    if (last?.beeped && last.id !== lastBeepId.current) {
       lastBeepId.current = last.id;
       playBeep();
     }
-  }, [transcript.length]);
+  }, [last?.id]);
 
-  // Reset when language changes
+  // Changing language starts the read-aloud voice afresh
   useEffect(() => {
-    setTranslated({});
-    spokenIds.current.clear();
+    spoken.current.clear();
     stopAllTTS();
     setAudioOn(false);
   }, [lang]);
 
-  // Translate new entries when they arrive
-  useEffect(() => {
-    transcript.forEach((entry) => {
-      const key = `${entry.id}-${lang}`;
-
-      if (translated[key] !== undefined) return;
-
-      setTranslated((prev) => ({ ...prev, [key]: null }));
-
-      const translation =
-        entry.beeped && entry.originalText
-          ? translateAndFilter(entry.originalText, lang).then(
-              ({ translated: result }) => result,
-            )
-          : translateText(entry.text, lang);
-
-      translation.then((result) => {
-        setTranslated((prev) => ({ ...prev, [key]: result }));
-        if (audioOn && !spokenIds.current.has(key)) {
-          spokenIds.current.add(key);
-          speakText(result, lang, entry.beeped || false);
-        }
-      });
-    });
-  }, [transcript.length, lang, audioOn]);
-
-  // When audio is toggled on, speak most recent entry
   useEffect(() => {
     if (!audioOn) {
       stopAllTTS();
-      spokenIds.current.clear();
+      spoken.current.clear();
       return;
     }
-    const last = transcript[transcript.length - 1];
-    if (last) {
-      const key = `${last.id}-${lang}`;
-      const t = translated[key];
-      if (t && !spokenIds.current.has(key)) {
-        spokenIds.current.add(key);
-        speakText(t, lang, last.beeped || false);
-      }
-    }
-  }, [audioOn, translated]);
+    // Captions that were already on screen are not read out, except the newest.
+    transcript.slice(0, -1).forEach((e) => spoken.current.add(`${e.id}-${lang}`));
+  }, [audioOn]);
+
+  // Read aloud: every caption that arrives while "Listen" is on, once, as
+  // soon as its translation is ready (and the newest one when it is turned on).
+  useEffect(() => {
+    if (!audioOn) return;
+    transcript.forEach((e) => {
+      const key = `${e.id}-${lang}`;
+      if (spoken.current.has(key)) return;
+      const t = translationOf(e);
+      if (!t) return;
+      spoken.current.add(key);
+      speakText(t, lang, e.beeped || false);
+    });
+  });
+
+  const hasAny = transcript.length > 0 || !!live;
 
   return (
-    <div className={`flex flex-col ${compact ? "" : "p-4"} h-full`}>
+    <div className={`flex flex-col ${compact ? "" : "p-4"} h-full`} data-testid="captions">
       <div className="flex items-center justify-between mb-3 shrink-0">
         <h3 className="font-semibold flex items-center gap-2 text-sm text-slate-700">
           <MessageSquare size={14} className="text-blue-500" />
-          Transcript
-          {transcript.length > 0 && (
+          Captions
+          {hasAny && (
             <span className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               <span className="text-xs font-medium text-emerald-600">LIVE</span>
@@ -117,6 +107,7 @@ export default function TranscriptPanel({ transcript, compact = false }) {
               }
               setAudioOn(!audioOn);
             }}
+            title="Read the captions aloud in your language"
             className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
               audioOn
                 ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
@@ -130,22 +121,25 @@ export default function TranscriptPanel({ transcript, compact = false }) {
         </div>
       </div>
       <div className="mb-2 text-xs flex items-center gap-1.5 shrink-0 text-blue-500">
-        <Globe size={11} />{" "}
-        {LANGUAGES.find((l) => l.code === lang)?.label || lang}
+        <Globe size={11} /> Translated into {langLabel(lang)}
         {audioOn && <span className="ml-1 text-emerald-600">• Audio on</span>}
       </div>
       <div ref={scrollRef} className="flex-1 overflow-y-auto space-y-2 min-h-0">
-        {!transcript.length ? (
+        {!hasAny ? (
           <p className="text-sm text-slate-400 italic">
-            Transcript appears here when someone speaks...
+            Captions appear here when someone speaks, translated into the
+            language you choose above.
           </p>
         ) : (
           transcript.map((e, i) => {
-            const key = `${e.id}-${lang}`;
-            const t = translated[key];
+            const t = translationOf(e);
+            const source = spokenLang(e);
+            const foreign = t !== undefined && t !== e.text;
             return (
               <div
                 key={e.id || i}
+                data-testid="caption"
+                data-lang={e.lang || ""}
                 className={`rounded-xl p-3 ${
                   e.beeped
                     ? "bg-red-50 border border-red-200"
@@ -156,25 +150,45 @@ export default function TranscriptPanel({ transcript, compact = false }) {
                   <span className="font-semibold text-xs text-blue-600">
                     {e.speaker}
                   </span>
+                  {source && source !== lang && (
+                    <span className="text-[10px] font-medium text-slate-400">
+                      spoke {langName(e.lang)}
+                    </span>
+                  )}
                   {e.beeped && (
                     <span className="text-[10px] font-medium text-red-500">
                       • filtered
                     </span>
                   )}
                 </div>
-                {t === null || t === undefined ? (
-                  <p className="mt-1 text-sm text-slate-400 italic animate-pulse">
-                    Translating...
+                {/* The original shows at once; the translation replaces it when ready. */}
+                <p
+                  className={`mt-1 text-sm ${t === undefined ? "text-slate-500" : "text-slate-700"}`}
+                  data-testid="caption-text"
+                  data-translated={t !== undefined ? "1" : "0"}
+                >
+                  {t === undefined ? e.text : t}
+                </p>
+                {foreign && (
+                  <p className="mt-1 text-xs text-slate-400 italic" data-testid="caption-original">
+                    {e.text}
                   </p>
-                ) : (
-                  <p className="mt-1 text-sm text-slate-700">{t}</p>
-                )}
-                {t && t !== e.text && (
-                  <p className="mt-1 text-xs text-slate-400 italic">{e.text}</p>
                 )}
               </div>
             );
           })
+        )}
+        {live && (
+          <div
+            className="rounded-xl p-3 border border-dashed border-slate-200"
+            data-testid="caption-interim"
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-xs text-blue-600">{interim.speaker}</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            </div>
+            <p className="mt-1 text-sm text-slate-500">{live.text} …</p>
+          </div>
         )}
       </div>
     </div>

@@ -1,12 +1,12 @@
 import { API } from "../config/api";
 
-async function requestTranslation(text, targetLang, filter = false) {
+async function requestTranslation(text, targetLang, filter = false, sourceLang = "") {
   const endpoint = filter ? "/api/translate-filter" : "/api/translate";
   try {
     const response = await fetch(`${API}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, target: targetLang }),
+      body: JSON.stringify({ text, target: targetLang, source: sourceLang || undefined }),
     });
     if (response.ok) {
       const data = await response.json();
@@ -19,7 +19,8 @@ async function requestTranslation(text, targetLang, filter = false) {
 
   // Our own server could not be reached: ask the fallback service directly.
   try {
-    const target = targetLang === "no" ? "nb" : targetLang === "lb" ? "de" : targetLang;
+    const target =
+      { no: "nb", lb: "de", zh: "zh-CN" }[targetLang] || targetLang;
     const response = await fetch(
       `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=Autodetect|${target}`
     );
@@ -39,13 +40,15 @@ async function requestTranslation(text, targetLang, filter = false) {
   return { translated: text, beeped: false };
 }
 
-export async function translateText(text, targetLang) {
+/** Translate `text` into `targetLang`. `sourceLang` (optional) is the language
+ *  it was spoken in; without it the service detects the language. */
+export async function translateText(text, targetLang, sourceLang) {
   if (!text) return text;
-  const result = await requestTranslation(text, targetLang);
+  const result = await requestTranslation(text, targetLang, false, sourceLang);
   return result.translated;
 }
 
-export async function translateAndFilter(originalText, targetLang) {
+export async function translateAndFilter(originalText, targetLang, sourceLang) {
   if (!originalText) return { translated: originalText, beeped: false };
-  return requestTranslation(originalText, targetLang, true);
+  return requestTranslation(originalText, targetLang, true, sourceLang);
 }

@@ -19,6 +19,7 @@ import {
   HoldToConfirm,
 } from "../components/ui";
 import TranscriptPanel from "../components/TranscriptPanel";
+import { useCaptionFeed, useLatestCaption } from "../hooks/useCaptions";
 import LevelMeter from "../components/LevelMeter";
 
 /* ─────────────────────────────────────────────────────────────
@@ -59,21 +60,6 @@ function PhoneShell({ children, tone = "paper" }) {
 /* ─────────────────────────────────────────────────────────────
    Microphone helpers
    ───────────────────────────────────────────────────────────── */
-// Phones cannot run speech recognition and a live microphone stream together:
-// on iPhone/iPad recognition takes the mic away from the call, and on Android
-// the recogniser hears nothing and beeps into the call each time it restarts.
-// The voice always comes first, so recognition on the guest's own device is
-// only used on desktop browsers, where both work at once.
-const IS_MOBILE =
-  /Android|iPad|iPhone|iPod/i.test(navigator.userAgent) ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
-  !!navigator.userAgentData?.mobile ||
-  // Tablets and phones that ask for the "desktop site" hide what they are;
-  // a touch-first device with no mouse is still a phone or tablet.
-  (navigator.maxTouchPoints > 0 &&
-    !!window.matchMedia?.("(pointer: coarse)").matches &&
-    !window.matchMedia?.("(any-pointer: fine)").matches);
-
 const MIC_CONSTRAINTS = {
   audio: {
     echoCancellation: true,
@@ -139,7 +125,6 @@ function MicWarning({ kind, onRetry }) {
 export default function Attendee({ room, user, onExit }) {
   const [q, setQ] = useState("");
   const [fuStatus, setFuStatus] = useState(null);
-  const [transcript, setTranscript] = useState([]);
   const [canRejoin, setCanRejoin] = useState(false);
   const [handoffCountdown, setHandoffCountdown] = useState(null);
   const [connState, setConnState] = useState("connected");
@@ -159,7 +144,6 @@ export default function Attendee({ room, user, onExit }) {
   const pc = useRef(null);
   const stream = useRef(null);
   const tap = useRef(null);
-  const recognition = useRef(null);
   const iceCandidateBuffer = useRef([]);
   const remoteDescSet = useRef(false);
   const wantLive = useRef(false);
@@ -176,10 +160,12 @@ export default function Attendee({ room, user, onExit }) {
   const watchdog = useRef(null);
   const retryTimer = useRef(null);
   const seq = useRef(0);
-  const srBlocked = useRef(false);
   const reacquired = useRef(false);
   const peerRetries = useRef(0);
   const s = useRef(getSocket());
+  // Captions for the room, shown in this guest's own language
+  const { transcript, interim } = useCaptionFeed(s.current, 30);
+  const latestCaption = useLatestCaption(transcript, interim);
   // Latest room id / user name for callbacks that must not change identity
   const roomId = room.id;
   const userRef = useRef(user);
@@ -194,106 +180,6 @@ export default function Attendee({ room, user, onExit }) {
     (status) => s.current.emit("speaker_audio_status", { roomId, status }),
     [roomId],
   );
-
-  /* ─── Speaker-side speech recognition (captions from the guest's own mic) ─── */
-  const stopSR = useCallback(() => {
-    if (recognition.current) {
-      const r = recognition.current;
-      recognition.current = null;
-      try {
-        r.stop();
-      } catch {}
-      s.current.emit("sr_active", { roomId, active: false });
-    }
-  }, [roomId]);
-
-  const startSR = useCallback(() => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR || IS_MOBILE || srBlocked.current) return;
-    if (recognition.current) return;
-
-    let errorRetries = 0;
-    let announced = false;
-    let idleEnds = 0; // recogniser sessions that ended without producing text
-    const MAX_RETRIES = 8;
-    const giveUp = () => {
-      if (recognition.current === recog) recognition.current = null;
-      s.current.emit("sr_active", { roomId, active: false });
-    };
-
-    const recog = new SR();
-    recog.continuous = true;
-    recog.interimResults = false;
-    recog.lang = "en-US";
-    recog.maxAlternatives = 1;
-
-    recog.onresult = (event) => {
-      errorRetries = 0; // reset on success
-      idleEnds = 0;
-      // Only claim "the guest is transcribing" once it has actually produced
-      // text, so a recognizer that hears nothing never blocks host captions.
-      if (!announced) {
-        announced = true;
-        s.current.emit("sr_active", { roomId, active: true });
-      }
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          const text = event.results[i][0].transcript.trim();
-          if (text)
-            s.current.emit("transcript_send", {
-              roomId,
-              speaker: userRef.current?.name || "Speaker",
-              text,
-            });
-        }
-      }
-    };
-
-    recog.onerror = (e) => {
-      if (["no-speech", "audio-capture", "network"].includes(e.error)) {
-        errorRetries++;
-        if (errorRetries > MAX_RETRIES) {
-          console.warn("Guest SR max retries reached");
-          if (recognition.current === recog) recognition.current = null;
-          s.current.emit("sr_active", { roomId, active: false });
-          return;
-        }
-        setTimeout(
-          () => {
-            try {
-              if (recognition.current === recog) recog.start();
-            } catch {}
-          },
-          500 + errorRetries * 200,
-        );
-      }
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        if (recognition.current === recog) recognition.current = null;
-        s.current.emit("sr_active", { roomId, active: false });
-      }
-    };
-
-    recog.onend = () => {
-      if (recognition.current !== recog) return;
-      // A recogniser that keeps ending without ever hearing anything is not
-      // working here: stop instead of restarting forever.
-      if (++idleEnds > 20) {
-        console.warn("Guest SR keeps ending without results, stopping");
-        giveUp();
-        return;
-      }
-      try {
-        recog.start();
-      } catch {}
-    };
-
-    try {
-      recog.start();
-      recognition.current = recog;
-    } catch (err) {
-      console.error("SR start failed:", err);
-    }
-  }, [roomId]);
 
   const myId = s.current?.id;
   const inQueue = room.queue?.some((x) => x.id === myId);
@@ -391,7 +277,6 @@ export default function Attendee({ room, user, onExit }) {
     clearTimeout(retryTimer.current);
     clearInterval(watchdog.current);
     relayTimer.current = retryTimer.current = watchdog.current = null;
-    stopSR();
     if (tap.current) {
       tap.current.stop();
       tap.current = null;
@@ -414,7 +299,7 @@ export default function Attendee({ room, user, onExit }) {
     setMicState("idle");
     setNeedTap(false);
     setRelayFlow("ok");
-  }, [stopSR]);
+  }, []);
 
   const startRTC = useCallback(async () => {
     // A newer start (a second grant, a retry) or a stop cancels this one at
@@ -508,10 +393,7 @@ export default function Attendee({ room, user, onExit }) {
       }
       if (!live()) return;
 
-      // 4. Captions from this phone, where the browser can do both at once
-      startSR();
-
-      // 5. Watchdog: the host must never get silence without anyone knowing.
+      // 4. Watchdog: the host must never get silence without anyone knowing.
       clearInterval(watchdog.current);
       let lastFrames = -1;
       let stalled = 0;
@@ -557,11 +439,6 @@ export default function Attendee({ room, user, onExit }) {
           });
           return;
         }
-        // Speech recognition is the usual thief of the mic: turn it off for good.
-        if (recognition.current) {
-          srBlocked.current = true;
-          stopSR();
-        }
         if (reacquired.current) {
           setMicState("silent");
           report("mic-silent");
@@ -580,7 +457,7 @@ export default function Attendee({ room, user, onExit }) {
       setMicWarn(kind === "error" ? null : kind);
       report(kind === "denied" ? "mic-denied" : kind === "nomic" ? "no-mic" : "mic-error");
     }
-  }, [roomId, report, connectPeer, startRelay, startSR, stopSR]);
+  }, [roomId, report, connectPeer, startRelay]);
 
   const startRTCRef = useRef(null);
   startRTCRef.current = startRTC;
@@ -640,7 +517,6 @@ export default function Attendee({ room, user, onExit }) {
         hostOnline.current = true;
         holding.current = false;
         lowRate.current = false;
-        srBlocked.current = false;
         reacquired.current = false;
         peerRetries.current = 0;
         setNotice(null);
@@ -682,7 +558,6 @@ export default function Attendee({ room, user, onExit }) {
           connectPeer().catch(() => {});
         }
       }),
-      on("transcript_update", (e) => setTranscript((p) => [...p.slice(-29), e])),
       on("webrtc_answer", async ({ answer }) => {
         try {
           const c = pc.current;
@@ -866,6 +741,17 @@ export default function Attendee({ room, user, onExit }) {
                         ? "The host can hear you (relayed connection)"
                         : "Connecting your voice to the host…"}
           </p>
+
+          {/* What the room is reading: this guest's own words as captions */}
+          {latestCaption && !micProblem && latestCaption.speaker === user.name && (
+            <p
+              className="mb-4 text-sm w-full max-w-[300px] rounded-xl px-3 py-2 line-clamp-3"
+              style={{ background: "rgba(255,255,255,0.55)", color: "#062a17" }}
+              data-testid="guest-caption"
+            >
+              {latestCaption.text}
+            </p>
+          )}
 
           {micProblem ? (
             <div
@@ -1124,7 +1010,7 @@ export default function Attendee({ room, user, onExit }) {
       )}
 
       {/* ── Live caption ribbon ── */}
-      {room.currentSpeaker && transcript.length > 0 && (
+      {room.currentSpeaker && latestCaption && (
         <div
           className="px-5 py-2.5 border-b text-[13px] line-clamp-2"
           style={{
@@ -1139,7 +1025,7 @@ export default function Attendee({ room, user, onExit }) {
           >
             Live caption
           </span>
-          {transcript[transcript.length - 1]?.text}
+          <span data-testid="guest-caption">{latestCaption.text}</span>
         </div>
       )}
 
@@ -1230,7 +1116,7 @@ export default function Attendee({ room, user, onExit }) {
               </button>
             </div>
 
-            <TranscriptPanel transcript={transcript} compact />
+            <TranscriptPanel transcript={transcript} interim={interim} compact />
           </>
         ) : (
           <>
@@ -1321,7 +1207,7 @@ export default function Attendee({ room, user, onExit }) {
               </div>
             </div>
 
-            <TranscriptPanel transcript={transcript} compact />
+            <TranscriptPanel transcript={transcript} interim={interim} compact />
           </>
         )}
       </div>

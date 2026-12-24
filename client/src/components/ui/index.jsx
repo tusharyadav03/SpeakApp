@@ -57,6 +57,7 @@ export const Btn = ({
   type = "button",
   style = {},
   title,
+  ...rest
 }) => {
   const base =
     "font-semibold rounded-[12px] transition-all flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed select-none cursor-pointer active:scale-[0.98]";
@@ -114,6 +115,7 @@ export const Btn = ({
 
   return (
     <button
+      {...rest}
       type={type}
       onClick={onClick}
       disabled={disabled}
