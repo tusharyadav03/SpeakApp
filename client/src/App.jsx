@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { getSocket } from "./config/socket";
-import "./config/webrtc"; // warms the ICE server list on load
 import { AuthProvider, useAuth } from "./context/AuthContext";
 
 // Pages
@@ -17,15 +16,15 @@ import LoadingPage from "./pages/LoadingPage";
 
 // Loading messages per view
 const LOADING_MESSAGES = {
-  landing: "Loading SpeakApp...",
-  host: "Preparing event setup...",
-  dash: "Loading dashboard...",
-  join: "Preparing to join...",
-  att: "Connecting to event...",
-  login: "Loading sign in...",
-  register: "Loading registration...",
-  admin: "Loading admin panel...",
-  presenter: "Loading projection...",
+  landing: "Opening SpeakApp…",
+  host: "Getting event setup ready…",
+  dash: "Opening your dashboard…",
+  join: "Getting ready to join…",
+  att: "Connecting to the event…",
+  login: "Opening sign in…",
+  register: "Opening sign up…",
+  admin: "Opening the admin panel…",
+  presenter: "Opening the projection…",
 };
 
 // Detect presenter mode from URL — takes over the whole app
@@ -66,8 +65,13 @@ function WaitingRoom({ data, onCancel }) {
   );
 }
 
+const isAdmin = (u) => !!u && ["admin", "superadmin"].includes(u.role);
+
 function Routes({ view, room, attUser, ok, nav, home, create, join, waitingRoom }) {
   const { user } = useAuth();
+  // After signing in, leave the sign-in screen: admins go to the admin panel,
+  // everyone else back to the start page (now signed in).
+  const signedIn = (u) => nav(isAdmin(u) ? "admin" : "landing");
   switch (view) {
     case "landing": return <Landing ok={ok} nav={nav} />;
     case "host": return <HostSetup onBack={home} onCreate={create} ok={ok} />;
@@ -75,9 +79,9 @@ function Routes({ view, room, attUser, ok, nav, home, create, join, waitingRoom 
     case "join": return <JoinPage onBack={home} onJoin={join} ok={ok} />;
     case "waiting": return <WaitingRoom data={waitingRoom} onCancel={home} />;
     case "att": return room ? <Attendee room={room} user={attUser} onExit={home} /> : <Landing ok={ok} nav={nav} />;
-    case "login": return <Login onBack={home} onSwitch={() => nav("register")} />;
-    case "register": return <Register onBack={home} onSwitch={() => nav("login")} />;
-    case "admin": return user && ["admin", "superadmin"].includes(user.role) ? <Admin onBack={home} /> : <Login onBack={home} onSwitch={() => nav("register")} />;
+    case "login": return <Login onBack={home} onSwitch={() => nav("register")} onDone={signedIn} />;
+    case "register": return <Register onBack={home} onSwitch={() => nav("login")} onDone={signedIn} />;
+    case "admin": return isAdmin(user) ? <Admin onBack={home} /> : <Login onBack={home} onSwitch={() => nav("register")} onDone={signedIn} />;
     default: return <Landing ok={ok} nav={nav} />;
   }
 }
@@ -98,7 +102,7 @@ export default function App() {
   const nav = useCallback((v) => {
     // Skip loading for instant views (same view, or server-driven transitions)
     if (v === view) return setView(v);
-    setLoadingMsg(LOADING_MESSAGES[v] || "Loading...");
+    setLoadingMsg(LOADING_MESSAGES[v] || "Loading…");
     setLoading(true);
     // Brief delay so the loading page is visible, then swap
     setTimeout(() => {
@@ -124,7 +128,7 @@ export default function App() {
     };
     const onEventCreated = (d) => {
       setRoom(d);
-      setLoadingMsg("Launching event...");
+      setLoadingMsg("Starting your event…");
       setLoading(true);
       setTimeout(() => { setView("dash"); setLoading(false); }, 400);
     };
@@ -153,7 +157,7 @@ export default function App() {
       // Re-joining after a network blip: already on the guest screen, so do not
       // tear it down (that would cut the microphone of a guest who is speaking).
       if (viewRef.current === "att") return;
-      setLoadingMsg("Joining event...");
+      setLoadingMsg("Joining the event…");
       setLoading(true);
       setTimeout(() => { setView("att"); setLoading(false); }, 400);
     };
@@ -194,7 +198,7 @@ export default function App() {
     if (!ok) return alert("Connecting...");
     setAttUser(u);
     sk.current.emit("join_room_attendee", { roomId: code.toUpperCase(), user: u });
-    setLoadingMsg("Requesting to join...");
+    setLoadingMsg("Joining the event…");
     setLoading(true);
     // Server will respond with join_pending → waiting room, or join_approved → att view
   };

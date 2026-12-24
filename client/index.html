@@ -11,7 +11,14 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <!-- First paint, shown until the app's code has loaded (same as pages/LoadingPage.jsx) -->
+    <div class="sa-loading" role="status">
+      <div class="sa-loading-mark" aria-hidden="true"><span style="height:30%;animation-delay:-1.30s"></span><span style="height:56%;animation-delay:-1.19s"></span><span style="height:76%;animation-delay:-1.08s"></span><span style="height:92%;animation-delay:-0.97s"></span><span style="height:84%;animation-delay:-0.86s"></span><span style="height:64%;animation-delay:-0.75s"></span><span style="height:44%;animation-delay:-0.64s"></span></div>
+      <p class="sa-loading-name">Speak<span>App</span></p>
+      <p class="sa-loading-msg">Loading…</p>
+    </div>
+  </div>
   <script type="module" src="/src/main.jsx"></script>
 </body>
 </html>

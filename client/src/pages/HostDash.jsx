@@ -18,7 +18,7 @@ import {
   Bell,
 } from "lucide-react";
 import { getSocket, onConnState } from "../config/socket";
-import { getIceConfig, optimizeSDP } from "../config/webrtc";
+import { getIceConfig, optimizeSDP, getConnectionStats } from "../config/webrtc";
 import {
   RelayPlayer,
   watchStreamLevel,
@@ -44,6 +44,10 @@ import LevelMeter from "../components/LevelMeter";
 const GUEST_AUDIO_PROBLEM = {
   insecure: (n) =>
     `${n}'s phone opened a non-secure (http) link, so its browser refuses microphone access. Ask them to rejoin by scanning the QR code shown here.`,
+  unsupported: (n) =>
+    `${n} opened the link in a browser that cannot use the microphone (usually the browser inside another app). Ask them to open it in Safari or Chrome.`,
+  stalled: (n) =>
+    `${n}'s phone has stopped sending sound (screen locked, app in the background, or a weak connection).`,
   "mic-denied": (n) =>
     `${n} has not allowed microphone access on their phone yet.`,
   "no-mic": (n) => `No microphone was found on ${n}'s device.`,
@@ -93,6 +97,8 @@ export default function HostDash({ room, onEnd }) {
   const remoteStream = useRef(null);
   const pc = useRef(null);
   const pcConnected = useRef(false);
+  // The direct link went quiet and the speaker's phone was asked to relay
+  const relayAsked = useRef(false);
   const player = useRef(null);
   const levelWatch = useRef(null);
   const audioOnRef = useRef(true);
@@ -228,12 +234,47 @@ export default function HostDash({ room, onEnd }) {
     const sk = s.current;
     // Decide which path is live right now and keep the two from playing at once.
     const syncAudioPath = () => {
-      const relayLive = !!player.current?.active;
+      const pl = player.current;
+      // Once the direct link is up the phone stops relaying, so a short pause
+      // in relayed frames means "switch to the direct link now" — waiting
+      // longer would be a gap of silence at every hand-over.
+      const quick = pcConnected.current && !relayAsked.current;
+      const relayLive = !!pl && (quick ? pl.activeWithin(160) : pl.active);
       const path = relayLive ? "relay" : pcConnected.current ? "direct" : null;
       if (audio.current) audio.current.muted = !audioOnRef.current || relayLive;
       setAudioPath((p) => (p === path ? p : path));
     };
-    const pathTimer = setInterval(syncAudioPath, 400);
+    const pathTimer = setInterval(syncAudioPath, 120);
+
+    // A direct link can look connected and still carry nothing (the phone
+    // changed network, a router dropped the path). If no audio data arrives
+    // for over a second, ask the phone to send through the server instead of
+    // waiting several seconds for the browser to notice.
+    let lastBytes = -1;
+    let lastGrowth = 0;
+    let lastAsk = 0;
+    const rtpTimer = setInterval(async () => {
+      const c = pc.current;
+      if (!c || !pcConnected.current) {
+        lastBytes = -1;
+        return;
+      }
+      const st = await getConnectionStats(c);
+      if (!st || pc.current !== c) return;
+      const now = performance.now();
+      if (lastBytes < 0 || st.bytesReceived > lastBytes) {
+        if (lastBytes >= 0 && relayAsked.current && !player.current?.active) relayAsked.current = false;
+        lastBytes = st.bytesReceived;
+        lastGrowth = now;
+        return;
+      }
+      if (now - lastGrowth > 1200 && now - lastAsk > 4000 && !player.current?.active) {
+        lastAsk = now;
+        relayAsked.current = true;
+        console.warn("Direct link is silent: asking the speaker's phone to relay");
+        sk.emit("need_relay", { roomId: room.id });
+      }
+    }, 500);
 
     const onFollowup = ({ speakerName }) => setFollowUp(speakerName);
     const onSpeakerSR = ({ active }) => {
@@ -259,12 +300,13 @@ export default function HostDash({ room, onEnd }) {
         iceCandidateBuffer.current = [];
         remoteDescSet.current = false;
         pcConnected.current = false;
+        relayAsked.current = false;
 
         if (pc.current) {
           try { pc.current.close(); } catch {}
           pc.current = null;
         }
-        const cfg = await getIceConfig();
+        const cfg = await getIceConfig(room.id);
         const c = new RTCPeerConnection(cfg);
         pc.current = c;
 
@@ -361,7 +403,8 @@ export default function HostDash({ room, onEnd }) {
 
     // Host reconnection — rejoin room on socket reconnect
     const onReconnect = () => {
-      if (room.id) sk.emit("host_rejoin", { roomId: room.id });
+      // hostKey proves this browser created the event (see server: host_rejoin)
+      if (room.id) sk.emit("host_rejoin", { roomId: room.id, hostKey: room.hostKey });
     };
 
     const subs = [
@@ -381,6 +424,7 @@ export default function HostDash({ room, onEnd }) {
       // Remove only OUR handlers; other parts of the app listen to the same events.
       subs.forEach(([ev, fn]) => sk.off(ev, fn));
       clearInterval(pathTimer);
+      clearInterval(rtpTimer);
       if (pc.current) {
         try { pc.current.close(); } catch {}
         pc.current = null;
@@ -421,6 +465,7 @@ export default function HostDash({ room, onEnd }) {
         pc.current = null;
       }
       pcConnected.current = false;
+      relayAsked.current = false;
       levelWatch.current?.stop();
       levelWatch.current = null;
       player.current?.reset();

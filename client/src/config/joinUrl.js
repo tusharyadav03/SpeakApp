@@ -11,7 +11,12 @@ import { API } from "./api";
 
 const host = window.location.hostname;
 const isLocalhost = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(host);
-const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(host);
+// Addresses that only work inside the local network: private IPs, carrier/VPN
+// ranges (100.64–100.127), ".local" computer names and bare names without a dot.
+const isPrivateIp =
+  /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host) ||
+  /\.local\.?$/i.test(host) ||
+  (!host.includes(".") && !host.includes(":"));
 const isHttps = window.location.protocol === "https:";
 
 function resolve(info) {
@@ -39,7 +44,7 @@ export function useJoinBase() {
 
 export const JOIN_MODE_NOTE = {
   lan:
-    "Local test link: works only for phones on this same Wi-Fi. The phone shows a one-time “connection is not private” warning — tap Advanced, then Proceed. For guests anywhere else, open the app from its public https address.",
+    "Local test link: works only for phones on this same Wi-Fi. The phone shows a one-time “connection is not private” warning — in Chrome tap Advanced, then Proceed; on an iPhone tap Show Details, then “visit this website”. For guests anywhere else, open the app from its public https address.",
   "local-only":
     "This address only works on this computer, so a phone cannot open the QR code. Start the server with https enabled or use the app's public https address.",
   insecure:

@@ -7,10 +7,10 @@ export default function Landing({ ok, nav }) {
   const { user, logout } = useAuth();
   return (
     <div className="min-h-screen bg-white flex flex-col">
-      <Status ok={ok} />
       <nav className="w-full px-6 py-4 flex justify-between items-center max-w-6xl mx-auto">
         <Logo />
         <div className="flex items-center gap-2">
+          <Status ok={ok} inline />
           {user ? (
             <>
               {["admin", "superadmin"].includes(user.role) && <Btn v="ghost" sz="sm" onClick={() => nav("admin")}><BarChart3 size={16} /> Admin</Btn>}
