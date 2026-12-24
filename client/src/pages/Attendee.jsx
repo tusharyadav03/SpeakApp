@@ -1,17 +1,23 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, Send, Hand, Square, X, LogOut } from "lucide-react";
 import { getSocket, onConnState } from "../config/socket";
-import { ICE, optimizeSDP } from "../config/webrtc";
+import { getIceConfig, optimizeSDP } from "../config/webrtc";
+import {
+  MicTap,
+  RELAY_RATE,
+  unlockAudio,
+  installAutoUnlock,
+} from "../config/audioRelay";
 import {
   Btn,
   Card,
   LinkedInIcon,
   Dot,
-  Waveform,
   ConnPill,
   HoldToConfirm,
 } from "../components/ui";
 import TranscriptPanel from "../components/TranscriptPanel";
+import LevelMeter from "../components/LevelMeter";
 
 /* ─────────────────────────────────────────────────────────────
    Phone-frame shell (attendee view lives inside)
@@ -48,6 +54,72 @@ function PhoneShell({ children, tone = "paper" }) {
   );
 }
 
+/* ─────────────────────────────────────────────────────────────
+   Microphone helpers
+   ───────────────────────────────────────────────────────────── */
+// Phones cannot run speech recognition and a live microphone stream together:
+// on iPhone/iPad recognition takes the mic away from the call, and on Android
+// the recogniser hears nothing and beeps into the call each time it restarts.
+// The voice always comes first, so recognition on the guest's own device is
+// only used on desktop browsers, where both work at once.
+const IS_MOBILE =
+  /Android|iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+  !!navigator.userAgentData?.mobile;
+
+const MIC_CONSTRAINTS = {
+  audio: {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: { ideal: 1 },
+  },
+};
+
+// Browsers only expose the microphone on https pages (or localhost).
+const micSupported = () =>
+  !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
+
+function micErrorKind(err) {
+  const n = err?.name || "";
+  if (n === "NotAllowedError" || n === "PermissionDeniedError" || n === "SecurityError")
+    return "denied";
+  if (n === "NotFoundError" || n === "DevicesNotFoundError" || n === "OverconstrainedError")
+    return "nomic";
+  return "error";
+}
+
+const MIC_PROBLEM_TEXT = {
+  insecure:
+    "This page is not on a secure (https) link, so your browser will not allow the microphone. Ask the host for the https link and join again.",
+  denied:
+    "Microphone access is blocked. Allow the microphone for this site in your browser (tap the lock or “aA” icon next to the address), then try again.",
+  nomic: "No microphone was found on this device.",
+  error:
+    "The microphone could not be started. Close other apps that use the mic (calls, voice recorders), then try again.",
+  silent:
+    "Your microphone is on but sending silence. End any phone call and close other apps using the mic, then try again.",
+};
+
+function MicWarning({ kind, onRetry }) {
+  return (
+    <div
+      className="rounded-[12px] border px-3.5 py-3 mb-4 text-[13px] text-left"
+      style={{ background: "#fef3c7", color: "#92400e", borderColor: "#fde68a" }}
+      role="alert"
+      data-testid="mic-warning"
+    >
+      <p className="font-semibold mb-1">Your microphone is not available</p>
+      <p>{MIC_PROBLEM_TEXT[kind] || MIC_PROBLEM_TEXT.error}</p>
+      {onRetry && kind === "denied" && (
+        <button onClick={onRetry} className="mt-2 font-semibold underline">
+          Check again
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function Attendee({ room, user, onExit }) {
   const [q, setQ] = useState("");
   const [fuStatus, setFuStatus] = useState(null);
@@ -56,28 +128,70 @@ export default function Attendee({ room, user, onExit }) {
   const [handoffCountdown, setHandoffCountdown] = useState(null);
   const [connState, setConnState] = useState("connected");
   const [hostGone, setHostGone] = useState(false);
-  const [audioMode, setAudioMode] = useState(null); // 'webrtc' | null
+  // How the voice currently reaches the host: 'webrtc' (direct) | 'relay' (via server) | null
+  const [audioMode, setAudioMode] = useState(null);
+  // 'idle' | 'starting' | 'live' | 'insecure' | 'denied' | 'nomic' | 'error' | 'silent'
+  const [micState, setMicState] = useState("idle");
+  // Result of the permission check made when the guest raises their hand
+  const [micWarn, setMicWarn] = useState(micSupported() ? null : "insecure");
+  // The browser is holding audio back until the guest taps the screen
+  const [needTap, setNeedTap] = useState(false);
   const pc = useRef(null);
   const stream = useRef(null);
+  const tap = useRef(null);
   const recognition = useRef(null);
   const iceCandidateBuffer = useRef([]);
   const remoteDescSet = useRef(false);
+  const wantLive = useRef(false);
+  const starting = useRef(false);
+  const relayTimer = useRef(null);
+  const watchdog = useRef(null);
+  const retryTimer = useRef(null);
+  const seq = useRef(0);
+  const srBlocked = useRef(false);
+  const reacquired = useRef(false);
+  const peerRetries = useRef(0);
   const s = useRef(getSocket());
+  // Latest room id / user name for callbacks that must not change identity
+  const roomId = room.id;
+  const userRef = useRef(user);
+  userRef.current = user;
 
   // Track connection state for ConnPill
   useEffect(() => onConnState(setConnState), []);
+  // Audio can only start after a tap; make sure the first tap anywhere counts.
+  useEffect(() => installAutoUnlock(), []);
 
-  /* ─── Speaker-side SR ─── */
+  const report = useCallback(
+    (status) => s.current.emit("speaker_audio_status", { roomId, status }),
+    [roomId],
+  );
+
+  /* ─── Speaker-side speech recognition (captions from the guest's own mic) ─── */
+  const stopSR = useCallback(() => {
+    if (recognition.current) {
+      const r = recognition.current;
+      recognition.current = null;
+      try {
+        r.stop();
+      } catch {}
+      s.current.emit("sr_active", { roomId, active: false });
+    }
+  }, [roomId]);
+
   const startSR = useCallback(() => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      console.warn("SpeechRecognition not supported in this browser");
-      return;
-    }
+    if (!SR || IS_MOBILE || srBlocked.current) return;
     if (recognition.current) return;
 
     let errorRetries = 0;
+    let announced = false;
+    let idleEnds = 0; // recogniser sessions that ended without producing text
     const MAX_RETRIES = 8;
+    const giveUp = () => {
+      if (recognition.current === recog) recognition.current = null;
+      s.current.emit("sr_active", { roomId, active: false });
+    };
 
     const recog = new SR();
     recog.continuous = true;
@@ -87,13 +201,20 @@ export default function Attendee({ room, user, onExit }) {
 
     recog.onresult = (event) => {
       errorRetries = 0; // reset on success
+      idleEnds = 0;
+      // Only claim "the guest is transcribing" once it has actually produced
+      // text, so a recognizer that hears nothing never blocks host captions.
+      if (!announced) {
+        announced = true;
+        s.current.emit("sr_active", { roomId, active: true });
+      }
       for (let i = event.resultIndex; i < event.results.length; i++) {
         if (event.results[i].isFinal) {
           const text = event.results[i][0].transcript.trim();
           if (text)
             s.current.emit("transcript_send", {
-              roomId: room.id,
-              speaker: user?.name || "Speaker",
+              roomId,
+              speaker: userRef.current?.name || "Speaker",
               text,
             });
         }
@@ -105,8 +226,8 @@ export default function Attendee({ room, user, onExit }) {
         errorRetries++;
         if (errorRetries > MAX_RETRIES) {
           console.warn("Guest SR max retries reached");
-          recognition.current = null;
-          s.current.emit("sr_active", { roomId: room.id, active: false });
+          if (recognition.current === recog) recognition.current = null;
+          s.current.emit("sr_active", { roomId, active: false });
           return;
         }
         setTimeout(
@@ -118,178 +239,277 @@ export default function Attendee({ room, user, onExit }) {
           500 + errorRetries * 200,
         );
       }
-      if (e.error === "not-allowed") {
-        recognition.current = null;
-        s.current.emit("sr_active", { roomId: room.id, active: false });
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        if (recognition.current === recog) recognition.current = null;
+        s.current.emit("sr_active", { roomId, active: false });
       }
     };
 
     recog.onend = () => {
-      if (recognition.current === recog) {
-        try {
-          recog.start();
-        } catch {}
+      if (recognition.current !== recog) return;
+      // A recogniser that keeps ending without ever hearing anything is not
+      // working here: stop instead of restarting forever.
+      if (++idleEnds > 20) {
+        console.warn("Guest SR keeps ending without results, stopping");
+        giveUp();
+        return;
       }
+      try {
+        recog.start();
+      } catch {}
     };
 
     try {
       recog.start();
       recognition.current = recog;
-      // Tell server guest SR is active — host mic should be suppressed
-      s.current.emit("sr_active", { roomId: room.id, active: true });
     } catch (err) {
       console.error("SR start failed:", err);
     }
-  }, [room.id, user?.name]);
-
-  const stopSR = useCallback(() => {
-    if (recognition.current) {
-      const r = recognition.current;
-      recognition.current = null;
-      try {
-        r.stop();
-      } catch {}
-      // Tell server guest SR stopped
-      s.current.emit("sr_active", { roomId: room.id, active: false });
-    }
-  }, [room.id]);
+  }, [roomId]);
 
   const myId = s.current?.id;
   const inQueue = room.queue?.some((x) => x.id === myId);
   const qPos = (room.queue?.findIndex((x) => x.id === myId) ?? -1) + 1;
   const speaking = room.currentSpeaker?.id === myId;
 
-  /* ─── WebRTC audio (sole audio path — no Socket.IO fallback) ─── */
-  const startRTC = useCallback(async () => {
-    try {
-      // Reset candidate buffer
-      iceCandidateBuffer.current = [];
-      remoteDescSet.current = false;
+  /* ─── Voice path 2: relay through the server (always works) ─── */
+  const startRelay = useCallback(() => {
+    if (!wantLive.current || !tap.current || tap.current.sending) return;
+    tap.current.sending = true;
+    setAudioMode("relay");
+    report("relay");
+    console.log("🔁 Voice is being relayed through the server");
+  }, [report]);
 
-      // ── Anti-echo mic constraints ──
-      // echoCancellation: browser AEC removes speaker output picked up by mic
-      // noiseSuppression: kills ambient room noise / PA bleed
-      // autoGainControl: prevents mic gain from amplifying echo
-      // googEchoCancellation2 + googAutoGainControl2: Chrome-specific enhanced AEC
-      const ms = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: { ideal: true },
-          noiseSuppression: { ideal: true },
-          autoGainControl: { ideal: true },
-          channelCount: { ideal: 1 },
-          sampleRate: { ideal: 48000 },
-          // Chrome-specific enhanced echo cancellation
-          googEchoCancellation: { ideal: true },
-          googExperimentalEchoCancellation: { ideal: true },
-          googAutoGainControl: { ideal: true },
-          googNoiseSuppression: { ideal: true },
-          googHighpassFilter: { ideal: true },
-          googExperimentalNoiseSuppression: { ideal: true },
-        },
-      });
-      stream.current = ms;
+  const stopRelay = useCallback(() => {
+    if (tap.current) tap.current.sending = false;
+  }, []);
 
-      // Close any existing PC before creating new one
-      if (pc.current) {
-        try {
-          pc.current.close();
-        } catch {}
-        pc.current = null;
-      }
-
-      const c = new RTCPeerConnection(ICE);
-      pc.current = c;
-
-      ms.getTracks().forEach((t) => c.addTrack(t, ms));
-
-      c.onicecandidate = (e) => {
-        if (e.candidate)
-          s.current.emit("webrtc_ice", {
-            roomId: room.id,
-            candidate: e.candidate,
-            to: null,
-          });
-      };
-
-      let iceRestartCount = 0;
-      const MAX_ICE_RESTARTS = 3;
-
-      c.oniceconnectionstatechange = () => {
-        if (pc.current !== c) return;
-        const state = c.iceConnectionState;
-        console.log(`🧊 ICE state: ${state}`);
-
-        if (state === "connected" || state === "completed") {
-          iceRestartCount = 0;
-          setAudioMode("webrtc");
-          // Clear fallback timeout — WebRTC connected
-        }
-        if (state === "failed") {
-          if (iceRestartCount < MAX_ICE_RESTARTS) {
-            iceRestartCount++;
-            console.warn(
-              `ICE failed, restart ${iceRestartCount}/${MAX_ICE_RESTARTS}`,
-            );
-            c.restartIce();
-          } else {
-            console.warn("ICE exhausted — TURN may be unavailable");
-          }
-        }
-        if (state === "disconnected") {
-          setTimeout(() => {
-            if (pc.current === c && c.iceConnectionState === "disconnected") {
-              console.warn("ICE still disconnected, restarting...");
-              c.restartIce();
-            }
-          }, 3000);
-        }
-      };
-
-      // Create offer with Opus optimization
-      const offer = await c.createOffer();
-      if (pc.current !== c) return;
-      // Optimize SDP: enable Opus FEC + DTX for resilient audio
-      const optimizedOffer = { ...offer, sdp: optimizeSDP(offer.sdp) };
-      await c.setLocalDescription(optimizedOffer);
-      s.current.emit("webrtc_offer", {
-        roomId: room.id,
-        offer: optimizedOffer,
-      });
-
-      startSR();
-    } catch (err) {
-      console.error("Microphone/WebRTC error:", err);
-      if (
-        err.name === "NotAllowedError" ||
-        err.name === "PermissionDeniedError"
-      ) {
-        alert(
-          "Microphone access was denied. Please allow microphone permission in your browser settings and try again.",
-        );
-      } else if (err.name === "NotFoundError") {
-        alert(
-          "No microphone found. Please connect a microphone and try again.",
-        );
-      } else {
-        alert(
-          "Audio connection failed. Please check your network and try again.",
-        );
-      }
+  /* ─── Voice path 1: direct WebRTC link to the host ─── */
+  const connectPeer = useCallback(async () => {
+    const ms = stream.current;
+    if (!ms || !wantLive.current) return;
+    iceCandidateBuffer.current = [];
+    remoteDescSet.current = false;
+    if (pc.current) {
+      try {
+        pc.current.close();
+      } catch {}
+      pc.current = null;
     }
-  }, [room.id, startSR]);
+
+    const cfg = await getIceConfig();
+    if (!wantLive.current || stream.current !== ms) return;
+    const c = new RTCPeerConnection(cfg);
+    pc.current = c;
+    ms.getAudioTracks().forEach((t) => c.addTrack(t, ms));
+
+    c.onicecandidate = (e) => {
+      if (e.candidate)
+        s.current.emit("webrtc_ice", { roomId, candidate: e.candidate, to: null });
+    };
+
+    // If the direct link drops or never forms, keep the voice flowing via the
+    // relay and try a fresh direct link a couple of times in the background.
+    const retryLater = () => {
+      if (peerRetries.current >= 2) return;
+      peerRetries.current++;
+      clearTimeout(retryTimer.current);
+      retryTimer.current = setTimeout(() => {
+        if (pc.current === c && wantLive.current) connectPeer().catch(() => {});
+      }, 6000);
+    };
+
+    // connectionState covers the whole link (network path AND encryption
+    // handshake). Only "connected" means the host is really receiving audio;
+    // one side can look reachable while the other never finishes connecting.
+    c.onconnectionstatechange = () => {
+      if (pc.current !== c) return;
+      const state = c.connectionState;
+      console.log(`🔗 Direct link: ${state}`);
+      if (state === "connected") {
+        peerRetries.current = 0;
+        clearTimeout(retryTimer.current);
+        stopRelay();
+        setAudioMode("webrtc");
+        report("direct");
+      } else if (state === "failed") {
+        startRelay();
+        retryLater();
+      } else if (state === "disconnected") {
+        setTimeout(() => {
+          if (pc.current === c && c.connectionState !== "connected") {
+            startRelay();
+            retryLater();
+          }
+        }, 1500);
+      }
+    };
+
+    const offer = await c.createOffer();
+    if (pc.current !== c) return;
+    const desc = { type: offer.type, sdp: optimizeSDP(offer.sdp) };
+    await c.setLocalDescription(desc);
+    if (pc.current !== c) return;
+    s.current.emit("webrtc_offer", { roomId, offer: desc });
+  }, [roomId, report, startRelay, stopRelay]);
 
   const stopRTC = useCallback(() => {
+    wantLive.current = false;
+    clearTimeout(relayTimer.current);
+    clearTimeout(retryTimer.current);
+    clearInterval(watchdog.current);
+    relayTimer.current = retryTimer.current = watchdog.current = null;
     stopSR();
+    if (tap.current) {
+      tap.current.stop();
+      tap.current = null;
+    }
     if (stream.current) {
       stream.current.getTracks().forEach((t) => t.stop());
       stream.current = null;
     }
     if (pc.current) {
-      pc.current.close();
+      try {
+        pc.current.close();
+      } catch {}
       pc.current = null;
     }
+    peerRetries.current = 0;
+    reacquired.current = false;
     setAudioMode(null);
+    setMicState("idle");
+    setNeedTap(false);
   }, [stopSR]);
+
+  const startRTC = useCallback(async () => {
+    if (starting.current) return;
+    starting.current = true;
+    wantLive.current = true;
+    setMicState("starting");
+    report("starting");
+    try {
+      if (!micSupported()) {
+        setMicState("insecure");
+        report("insecure");
+        return;
+      }
+
+      // 1. Microphone
+      const old = stream.current;
+      if (old) old.getTracks().forEach((t) => t.stop());
+      const ms = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+      if (!wantLive.current) {
+        ms.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      stream.current = ms;
+      setMicWarn(null);
+
+      // 2. Tap the mic: real level for the on-screen meter + frames for the relay
+      if (tap.current) tap.current.stop();
+      const t = new MicTap(ms, {
+        onFrame: (pcm) => {
+          const sk = s.current;
+          if (!sk.connected) return; // never queue audio while offline
+          sk.emit("audio_frame", {
+            roomId,
+            seq: seq.current++,
+            rate: RELAY_RATE,
+            data: pcm,
+          });
+        },
+      });
+      tap.current = t;
+      t.start().catch((e) => console.warn("Mic tap failed:", e.message));
+      setMicState("live");
+
+      // 3. Direct link first; relay if it is not up within 3.5 s
+      clearTimeout(relayTimer.current);
+      relayTimer.current = setTimeout(() => {
+        if (wantLive.current && pc.current?.connectionState !== "connected") startRelay();
+      }, 3500);
+      try {
+        await connectPeer();
+      } catch (e) {
+        console.warn("Direct link failed, relaying instead:", e.message);
+        startRelay();
+      }
+      if (!wantLive.current) return;
+
+      // 4. Captions from this phone, where the browser can do both at once
+      startSR();
+
+      // 5. Watchdog: the host must never get silence without anyone knowing.
+      clearInterval(watchdog.current);
+      let lastFrames = -1;
+      let stalled = 0;
+      watchdog.current = setInterval(() => {
+        if (!wantLive.current || tap.current !== t) return;
+        // (a) The audio engine is not running (the browser wants a tap first):
+        //     the level meter and the relay both depend on it.
+        stalled = t.frames === lastFrames ? stalled + 1 : 0;
+        lastFrames = t.frames;
+        if (stalled >= 2) unlockAudio();
+        setNeedTap(stalled >= 2);
+
+        // (b) The microphone itself went away or delivers nothing at all.
+        const track = ms.getAudioTracks()[0];
+        const dead = !track || track.readyState !== "live";
+        const silent = !!track?.muted || (!t.sawSignal && t.zeroMs > 4000);
+        if (!dead && !silent) {
+          setMicState((m) => {
+            if (m === "silent") report("mic-ok");
+            return m === "silent" ? "live" : m;
+          });
+          return;
+        }
+        // Speech recognition is the usual thief of the mic: turn it off for good.
+        if (recognition.current) {
+          srBlocked.current = true;
+          stopSR();
+        }
+        if (reacquired.current) {
+          setMicState("silent");
+          report("mic-silent");
+          return;
+        }
+        // Take the microphone again, once, with a full restart of the call.
+        reacquired.current = true;
+        clearInterval(watchdog.current);
+        startRTCRef.current?.();
+      }, 1500);
+    } catch (err) {
+      console.error("Microphone/WebRTC error:", err);
+      const kind = micErrorKind(err);
+      setMicState(kind);
+      setMicWarn(kind === "error" ? null : kind);
+      report(kind === "denied" ? "mic-denied" : kind === "nomic" ? "no-mic" : "mic-error");
+    } finally {
+      starting.current = false;
+    }
+  }, [roomId, report, connectPeer, startRelay, startSR, stopSR]);
+
+  const startRTCRef = useRef(null);
+  startRTCRef.current = startRTC;
+
+  /** "Raise hand" tap: unlock audio and get the mic permission prompt out of
+   *  the way now, while the guest is looking at the screen. */
+  const primeMic = useCallback(async () => {
+    unlockAudio();
+    if (!micSupported()) {
+      setMicWarn("insecure");
+      return;
+    }
+    try {
+      const ms = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+      ms.getTracks().forEach((t) => t.stop());
+      setMicWarn(null);
+    } catch (err) {
+      const kind = micErrorKind(err);
+      setMicWarn(kind === "error" ? null : kind);
+    }
+  }, []);
 
   /* ─── socket wiring ─── */
   useEffect(() => {
@@ -297,121 +517,124 @@ export default function Attendee({ room, user, onExit }) {
     let isSpeaking = false;
     let countdownT = null;
 
-    sk.on("floor_granted", () => {
-      isSpeaking = true;
-      setCanRejoin(false);
-      // "Going live" 3-sec countdown (prototype handoff)
-      setHandoffCountdown(3);
-      if (countdownT) clearInterval(countdownT);
-      countdownT = setInterval(() => {
-        setHandoffCountdown((c) => {
-          if (c === null) return null;
-          if (c <= 1) {
-            clearInterval(countdownT);
-            countdownT = null;
-            return null;
-          }
-          return c - 1;
-        });
-      }, 1000);
-      // Start RTC immediately — we WANT mic capture to happen during the countdown
-      // so there's no dead air when it hits zero
-      startRTC();
-    });
-    sk.on("followup_approved", () => setFuStatus("approved"));
-    sk.on("followup_declined", () => {
-      isSpeaking = false;
-      setFuStatus("declined");
-      stopRTC();
-      setTimeout(() => setFuStatus(null), 3000);
-    });
-    sk.on("speech_ended", () => {
-      setFuStatus(null);
-      setHandoffCountdown(null);
-      if (!isSpeaking) stopRTC();
-    });
-    sk.on("speech_done_can_rejoin", () => {
-      isSpeaking = false;
-      setCanRejoin(true);
-      setHandoffCountdown(null);
-      stopRTC();
-    });
-    sk.on("removed_from_speaking", () => {
-      isSpeaking = false;
-      setFuStatus(null);
-      setCanRejoin(false);
-      setHandoffCountdown(null);
-      stopRTC();
-    });
-    sk.on("removed_from_queue", () => {});
-    sk.on("host_disconnected", () => setHostGone(true));
-    sk.on("host_reconnected", () => setHostGone(false));
-    sk.on("transcript_update", (e) =>
-      setTranscript((p) => [...p.slice(-29), e]),
-    );
-    sk.on("webrtc_answer", async ({ answer }) => {
-      try {
-        if (pc.current && pc.current.signalingState !== "closed") {
-          await pc.current.setRemoteDescription(
-            new RTCSessionDescription(answer),
-          );
-          remoteDescSet.current = true;
-          // Flush buffered ICE candidates
-          while (iceCandidateBuffer.current.length > 0) {
-            const c = iceCandidateBuffer.current.shift();
-            try {
-              await pc.current.addIceCandidate(new RTCIceCandidate(c));
-            } catch {}
-          }
-        }
-      } catch (err) {
-        console.error("WebRTC answer error:", err);
-      }
-    });
-    sk.on("webrtc_ice", async ({ candidate }) => {
-      try {
-        if (!candidate) return;
-        if (!remoteDescSet.current) {
-          // Buffer until remote description is set
-          iceCandidateBuffer.current.push(candidate);
-          return;
-        }
-        if (pc.current && pc.current.signalingState !== "closed")
-          await pc.current.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch (err) {
-        console.warn("ICE candidate error:", err.message);
-      }
-    });
-    // Handle socket reconnection — re-join room
-    const onReconnect = () => {
-      if (room.id) {
-        sk.emit("join_room_attendee", { roomId: room.id, user });
-      }
+    const on = (ev, fn) => {
+      sk.on(ev, fn);
+      return [ev, fn];
     };
-    sk.on("connect", onReconnect);
+    const subs = [
+      on("floor_granted", () => {
+        isSpeaking = true;
+        setCanRejoin(false);
+        // "Going live" 3-sec countdown (prototype handoff)
+        setHandoffCountdown(3);
+        if (countdownT) clearInterval(countdownT);
+        countdownT = setInterval(() => {
+          setHandoffCountdown((c) => {
+            if (c === null) return null;
+            if (c <= 1) {
+              clearInterval(countdownT);
+              countdownT = null;
+              return null;
+            }
+            return c - 1;
+          });
+        }, 1000);
+        // Start the mic immediately — capture and connection are set up during
+        // the countdown so there is no dead air when it hits zero
+        seq.current = 0;
+        srBlocked.current = false;
+        reacquired.current = false;
+        peerRetries.current = 0;
+        startRTCRef.current?.();
+      }),
+      on("followup_approved", () => setFuStatus("approved")),
+      on("followup_declined", () => {
+        isSpeaking = false;
+        setFuStatus("declined");
+        stopRTC();
+        setTimeout(() => setFuStatus(null), 3000);
+      }),
+      on("speech_ended", () => {
+        setFuStatus(null);
+        setHandoffCountdown(null);
+        if (!isSpeaking) stopRTC();
+      }),
+      on("speech_done_can_rejoin", () => {
+        isSpeaking = false;
+        setCanRejoin(true);
+        setHandoffCountdown(null);
+        stopRTC();
+      }),
+      on("removed_from_speaking", () => {
+        isSpeaking = false;
+        setFuStatus(null);
+        setCanRejoin(false);
+        setHandoffCountdown(null);
+        stopRTC();
+      }),
+      on("host_disconnected", () => setHostGone(true)),
+      on("host_reconnected", () => {
+        setHostGone(false);
+        // The host has a new connection: the old direct link is dead, so make
+        // a new one. The relay carries the voice in the meantime.
+        if (wantLive.current && stream.current) {
+          startRelay();
+          peerRetries.current = 0;
+          connectPeer().catch(() => {});
+        }
+      }),
+      on("transcript_update", (e) => setTranscript((p) => [...p.slice(-29), e])),
+      on("webrtc_answer", async ({ answer }) => {
+        try {
+          const c = pc.current;
+          if (c && c.signalingState === "have-local-offer") {
+            await c.setRemoteDescription(answer);
+            if (pc.current !== c) return;
+            remoteDescSet.current = true;
+            // Flush buffered ICE candidates
+            while (iceCandidateBuffer.current.length > 0) {
+              const cand = iceCandidateBuffer.current.shift();
+              try {
+                await c.addIceCandidate(cand);
+              } catch {}
+            }
+          }
+        } catch (err) {
+          console.error("WebRTC answer error:", err);
+        }
+      }),
+      on("webrtc_ice", async ({ candidate }) => {
+        try {
+          if (!candidate) return;
+          if (!remoteDescSet.current) {
+            // Buffer until remote description is set
+            iceCandidateBuffer.current.push(candidate);
+            return;
+          }
+          if (pc.current && pc.current.signalingState !== "closed")
+            await pc.current.addIceCandidate(candidate);
+        } catch (err) {
+          console.warn("ICE candidate error:", err.message);
+        }
+      }),
+      // Handle socket reconnection — re-join room
+      on("connect", () => {
+        if (roomId) {
+          sk.emit("join_room_attendee", { roomId, user: userRef.current });
+        }
+      }),
+    ];
 
     return () => {
-      [
-        "floor_granted",
-        "followup_approved",
-        "followup_declined",
-        "speech_ended",
-        "speech_done_can_rejoin",
-        "removed_from_speaking",
-        "removed_from_queue",
-        "host_disconnected",
-        "host_reconnected",
-        "transcript_update",
-        "webrtc_answer",
-        "webrtc_ice",
-        "connect",
-      ].forEach((e) => sk.off(e));
+      // Remove only OUR handlers; other parts of the app listen to the same events.
+      subs.forEach(([ev, fn]) => sk.off(ev, fn));
       if (countdownT) clearInterval(countdownT);
       stopRTC();
     };
-  }, [startRTC, stopRTC, room.id, user]);
+  }, [stopRTC, startRelay, connectPeer, roomId]);
 
   const reactions = ["🔥", "❤️", "👍", "👏", "🎉", "💡"];
+  const micProblem = ["insecure", "denied", "nomic", "error", "silent"].includes(micState);
 
   /* ═════════════════════════════════════════════════════════════
      STATE: Handoff countdown — 3-2-1 "you're going live"
@@ -468,18 +691,69 @@ export default function Attendee({ room, user, onExit }) {
             className="text-3xl font-extrabold mb-2"
             style={{ fontFamily: "var(--font-display)", color: "#062a17" }}
           >
-            You're live
+            {micProblem ? "You can't be heard yet" : "You're live"}
           </h2>
           <p
-            className="mb-6 text-sm"
-            style={{ color: "#062a17", opacity: 0.7 }}
+            className="mb-5 text-sm"
+            style={{ color: "#062a17", opacity: 0.75 }}
+            data-testid="mic-status"
           >
-            Your voice is streaming to the room
+            {micProblem
+              ? "Your turn has started, but your microphone is not working."
+              : micState === "starting"
+                ? "Turning on your microphone…"
+                : audioMode === "webrtc"
+                  ? "The host can hear you (direct connection)"
+                  : audioMode === "relay"
+                    ? "The host can hear you (relayed connection)"
+                    : "Connecting your voice to the host…"}
           </p>
 
-          <div className="w-full max-w-[220px] mb-6">
-            <Waveform active color="#062a17" bars={30} height={36} />
-          </div>
+          {micProblem ? (
+            <div
+              className="rounded-xl px-4 py-3 mb-5 text-sm text-left w-full max-w-[300px]"
+              style={{
+                background: "#fff",
+                color: "#7f1d1d",
+                border: "1px solid rgba(239,68,68,0.35)",
+              }}
+              role="alert"
+            >
+              <p className="mb-3">{MIC_PROBLEM_TEXT[micState]}</p>
+              {micState !== "insecure" && micState !== "nomic" && (
+                <button
+                  onClick={() => {
+                    unlockAudio();
+                    reacquired.current = false;
+                    startRTC();
+                  }}
+                  className="w-full rounded-[10px] py-2.5 font-semibold flex items-center justify-center gap-2 active:scale-[0.98]"
+                  style={{ background: "#062a17", color: "#fff" }}
+                >
+                  <Mic size={16} /> Turn on microphone
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="w-full max-w-[220px] mb-2">
+              <LevelMeter
+                getLevel={() => tap.current?.level || 0}
+                color="#062a17"
+                bars={30}
+                height={36}
+              />
+            </div>
+          )}
+          {!micProblem && (
+            <p
+              className="text-xs mb-5"
+              style={{ color: "#062a17", opacity: 0.6 }}
+            >
+              {needTap
+                ? "Tap anywhere on the screen to activate your microphone"
+                : "The bars move when your mic picks up your voice"}
+            </p>
+          )}
 
           {fuStatus === "pending" && (
             <div
@@ -731,6 +1005,8 @@ export default function Attendee({ room, user, onExit }) {
               )}
             </div>
 
+            {micWarn && <MicWarning kind={micWarn} onRetry={primeMic} />}
+
             <div
               className="rounded-[14px] border p-4 mb-4"
               style={{ background: "var(--paper)", borderColor: "var(--line)" }}
@@ -831,13 +1107,16 @@ export default function Attendee({ room, user, onExit }) {
             <Btn
               v="accent"
               sz="lg"
-              onClick={() =>
-                s.current.emit("join_queue", { roomId: room.id, user })
-              }
-              className="w-full mb-6 py-4 text-base"
+              onClick={() => {
+                // Ask for the microphone now (needs this tap), then queue up.
+                primeMic();
+                s.current.emit("join_queue", { roomId: room.id, user });
+              }}
+              className={`w-full py-4 text-base ${micWarn ? "mb-3" : "mb-6"}`}
             >
               <Mic size={20} /> Raise hand to speak
             </Btn>
+            {micWarn && <MicWarning kind={micWarn} />}
 
             <div className="text-center mb-6">
               <p

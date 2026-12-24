@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { getSocket } from "./config/socket";
-import "./config/webrtc"; // initialize TURN credentials on load
+import "./config/webrtc"; // warms the ICE server list on load
 import { AuthProvider, useAuth } from "./context/AuthContext";
 
 // Pages
@@ -91,6 +91,8 @@ export default function App() {
   const [loadingMsg, setLoadingMsg] = useState("");
   const [waitingRoom, setWaitingRoom] = useState(null); // { roomId, roomName, hostName }
   const sk = useRef(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   // Navigate with a brief loading transition
   const nav = useCallback((v) => {
@@ -133,6 +135,8 @@ export default function App() {
       setRoom(null);
     };
     const onError = (m) => {
+      // A failed join (wrong code, ended event) must not leave the loading screen up.
+      setLoading(false);
       if (typeof m === "string") alert(m);
       else console.error("Socket error:", m);
     };
@@ -146,6 +150,9 @@ export default function App() {
     const onJoinApproved = (roomData) => {
       setWaitingRoom(null);
       setRoom(roomData);
+      // Re-joining after a network blip: already on the guest screen, so do not
+      // tear it down (that would cut the microphone of a guest who is speaking).
+      if (viewRef.current === "att") return;
       setLoadingMsg("Joining event...");
       setLoading(true);
       setTimeout(() => { setView("att"); setLoading(false); }, 400);

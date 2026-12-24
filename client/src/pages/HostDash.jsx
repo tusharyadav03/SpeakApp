@@ -18,7 +18,14 @@ import {
   Bell,
 } from "lucide-react";
 import { getSocket, onConnState } from "../config/socket";
-import { ICE, optimizeSDP } from "../config/webrtc";
+import { getIceConfig, optimizeSDP } from "../config/webrtc";
+import {
+  RelayPlayer,
+  watchStreamLevel,
+  unlockAudio,
+  installAutoUnlock,
+} from "../config/audioRelay";
+import { useJoinBase, JOIN_MODE_NOTE } from "../config/joinUrl";
 import {
   Logo,
   Btn,
@@ -26,12 +33,46 @@ import {
   QR,
   CopyBtn,
   Dot,
-  Waveform,
   ConnPill,
   HoldToConfirm,
 } from "../components/ui";
 import LinkedInBadge from "../components/LinkedInBadge";
 import TranscriptPanel from "../components/TranscriptPanel";
+import LevelMeter from "../components/LevelMeter";
+
+// What the speaker's phone reported about its microphone → text for the host
+const GUEST_AUDIO_PROBLEM = {
+  insecure: (n) =>
+    `${n}'s phone opened a non-secure (http) link, so its browser refuses microphone access. Ask them to rejoin by scanning the QR code shown here.`,
+  "mic-denied": (n) =>
+    `${n} has not allowed microphone access on their phone yet.`,
+  "no-mic": (n) => `No microphone was found on ${n}'s device.`,
+  "mic-error": (n) =>
+    `${n}'s microphone could not start (another app may be using it).`,
+  "mic-silent": (n) =>
+    `${n}'s microphone is sending silence (a phone call or another app may be using it).`,
+};
+
+function AudioStatus({ status }) {
+  const tones = {
+    good: { color: "var(--live)", bg: "color-mix(in oklab, var(--live) 12%, white)", border: "color-mix(in oklab, var(--live) 30%, white)" },
+    muted: { color: "var(--muted)", bg: "var(--soft)", border: "var(--line)" },
+    warn: { color: "#92400e", bg: "#fef3c7", border: "#fde68a" },
+    bad: { color: "#7f1d1d", bg: "#fee2e2", border: "#fecaca" },
+  };
+  const t = tones[status.tone] || tones.muted;
+  return (
+    <p
+      className="text-xs font-medium rounded-[10px] px-3 py-1.5 mb-4 inline-block max-w-sm"
+      style={{ color: t.color, background: t.bg, border: `1px solid ${t.border}` }}
+      role={status.tone === "bad" || status.tone === "warn" ? "alert" : "status"}
+      data-testid="audio-status"
+      data-tone={status.tone}
+    >
+      {status.text}
+    </p>
+  );
+}
 
 export default function HostDash({ room, onEnd }) {
   const [followUp, setFollowUp] = useState(null);
@@ -42,9 +83,19 @@ export default function HostDash({ room, onEnd }) {
   const [transcribing, setTranscribing] = useState(false);
   const [speakerSR, setSpeakerSR] = useState(false);
   const [connState, setConnState] = useState("connected");
+  // How the speaker's voice is arriving: 'direct' (WebRTC) | 'relay' (via server) | null
+  const [audioPath, setAudioPath] = useState(null);
+  // Latest microphone status reported by the speaker's phone
+  const [guestAudio, setGuestAudio] = useState(null);
+  // True when a speaker has been live for a while and no audio has arrived
+  const [audioLate, setAudioLate] = useState(false);
   const audio = useRef(null);
   const remoteStream = useRef(null);
   const pc = useRef(null);
+  const pcConnected = useRef(false);
+  const player = useRef(null);
+  const levelWatch = useRef(null);
+  const audioOnRef = useRef(true);
   const recognition = useRef(null);
   const iceCandidateBuffer = useRef([]);
   const remoteDescSet = useRef(false);
@@ -52,13 +103,23 @@ export default function HostDash({ room, onEnd }) {
 
   // Track connection state
   useEffect(() => onConnState(setConnState), []);
+  // Sound can only start after a click; any click on the dashboard unlocks it.
+  useEffect(() => installAutoUnlock(), []);
 
   /* ────────────── audio gate ────────────── */
   const enableAudio = () => {
+    unlockAudio();
+    player.current?.setMuted(false);
     const el = audio.current;
     if (!el) return;
     if (!el.srcObject && remoteStream.current) el.srcObject = remoteStream.current;
     el.muted = false;
+    if (!el.srcObject) {
+      // Nothing on the direct link (yet) — the relay player is already unmuted.
+      setAudioBlocked(false);
+      setAudioOn(true);
+      return;
+    }
     const p = el.play();
     if (p && typeof p.then === "function") {
       p.then(() => {
@@ -165,8 +226,17 @@ export default function HostDash({ room, onEnd }) {
   /* ────────────── socket + webrtc wiring ────────────── */
   useEffect(() => {
     const sk = s.current;
-    sk.on("followup_signal", ({ speakerName }) => setFollowUp(speakerName));
-    sk.on("speaker_sr_status", ({ active }) => {
+    // Decide which path is live right now and keep the two from playing at once.
+    const syncAudioPath = () => {
+      const relayLive = !!player.current?.active;
+      const path = relayLive ? "relay" : pcConnected.current ? "direct" : null;
+      if (audio.current) audio.current.muted = !audioOnRef.current || relayLive;
+      setAudioPath((p) => (p === path ? p : path));
+    };
+    const pathTimer = setInterval(syncAudioPath, 400);
+
+    const onFollowup = ({ speakerName }) => setFollowUp(speakerName);
+    const onSpeakerSR = ({ active }) => {
       setSpeakerSR(active);
       // Auto-stop host transcription when guest starts self-transcribing
       if (active && recognition.current) {
@@ -175,38 +245,44 @@ export default function HostDash({ room, onEnd }) {
         try { r.stop(); } catch {}
         setTranscribing(false);
       }
-    });
-    sk.on("reaction_received", (emoji) => {
+    };
+    const onReaction = (emoji) => {
       const id = Date.now() + Math.random();
       setRxns((p) => [...p, { id, emoji, left: Math.random() * 80 + 10 }]);
       setTimeout(() => setRxns((p) => p.filter((r) => r.id !== id)), 3500);
-    });
-    sk.on("transcript_update", (e) => setTranscript((p) => [...p.slice(-49), e]));
+    };
+    const onTranscript = (e) => setTranscript((p) => [...p.slice(-49), e]);
 
-    // Join request notification sound (subtle beep)
-    sk.on("join_request", () => {
-      // Visual notification handled by room.pendingJoins in room_data
-    });
-
-    sk.on("webrtc_offer", async ({ from, offer }) => {
+    const onOffer = async ({ from, offer }) => {
       try {
         // Reset buffer for new connection
         iceCandidateBuffer.current = [];
         remoteDescSet.current = false;
+        pcConnected.current = false;
 
         if (pc.current) {
           try { pc.current.close(); } catch {}
           pc.current = null;
         }
-        const c = new RTCPeerConnection(ICE);
+        const cfg = await getIceConfig();
+        const c = new RTCPeerConnection(cfg);
         pc.current = c;
 
         c.ontrack = (e) => {
+          if (pc.current !== c) return;
           const el = audio.current;
-          const ms = e.streams[0];
-          if (!el || !ms) return;
+          const ms = e.streams[0] || new MediaStream([e.track]);
+          if (!el) return;
           remoteStream.current = ms;
           el.srcObject = ms;
+          levelWatch.current?.stop();
+          levelWatch.current = watchStreamLevel(ms);
+          if (!audioOnRef.current) {
+            // Host muted the monitor on purpose: keep it muted.
+            el.muted = true;
+            el.play().catch(() => {});
+            return;
+          }
           el.muted = false;
           const tryPlay = () => el.play();
           tryPlay()
@@ -228,41 +304,35 @@ export default function HostDash({ room, onEnd }) {
             sk.emit("webrtc_ice", { roomId: room.id, candidate: e.candidate, to: from });
         };
 
-        let iceRestartCount = 0;
-        c.oniceconnectionstatechange = () => {
+        // connectionState covers the network path AND the encryption
+        // handshake; only "connected" means audio is really arriving.
+        c.onconnectionstatechange = () => {
           if (pc.current !== c) return;
-          const state = c.iceConnectionState;
-          console.log(`🧊 Host ICE: ${state}`);
-          if (state === "connected" || state === "completed") iceRestartCount = 0;
-          if (state === "failed") {
-            if (iceRestartCount < 3) { iceRestartCount++; c.restartIce(); }
-          }
-          if (state === "disconnected") {
-            setTimeout(() => {
-              if (pc.current === c && c.iceConnectionState === "disconnected") c.restartIce();
-            }, 3000);
-          }
+          console.log(`🔗 Host direct link: ${c.connectionState}`);
+          pcConnected.current = c.connectionState === "connected";
+          syncAudioPath();
         };
 
-        await c.setRemoteDescription(new RTCSessionDescription(offer));
+        await c.setRemoteDescription(offer);
+        if (pc.current !== c) return;
         remoteDescSet.current = true;
         // Flush any buffered candidates
         while (iceCandidateBuffer.current.length > 0) {
           const cand = iceCandidateBuffer.current.shift();
-          try { await c.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
+          try { await c.addIceCandidate(cand); } catch {}
         }
         if (pc.current !== c) return;
         const ans = await c.createAnswer();
-        // Optimize SDP: Opus FEC + DTX for resilient audio
-        const optimizedAns = { ...ans, sdp: optimizeSDP(ans.sdp) };
-        await c.setLocalDescription(optimizedAns);
-        sk.emit("webrtc_answer", { roomId: room.id, answer: optimizedAns, to: from });
+        if (pc.current !== c) return;
+        const desc = { type: ans.type, sdp: optimizeSDP(ans.sdp) };
+        await c.setLocalDescription(desc);
+        sk.emit("webrtc_answer", { roomId: room.id, answer: desc, to: from });
       } catch (err) {
         console.error("WebRTC error:", err);
       }
-    });
+    };
 
-    sk.on("webrtc_ice", async ({ candidate }) => {
+    const onIce = async ({ candidate }) => {
       try {
         if (!candidate) return;
         if (!remoteDescSet.current) {
@@ -270,33 +340,56 @@ export default function HostDash({ room, onEnd }) {
           return;
         }
         if (pc.current && pc.current.signalingState !== "closed")
-          await pc.current.addIceCandidate(new RTCIceCandidate(candidate));
+          await pc.current.addIceCandidate(candidate);
       } catch (err) {
         console.warn("Host ICE candidate error:", err.message);
       }
-    });
+    };
+
+    // Relayed voice. The speaker's phone only sends these while its direct
+    // link is not connected, so whenever they arrive they are the audio to play.
+    const onAudioFrame = (frame) => {
+      if (!player.current) {
+        player.current = new RelayPlayer();
+        player.current.setMuted(!audioOnRef.current);
+      }
+      player.current.feed(frame);
+      syncAudioPath();
+    };
+
+    const onGuestAudio = ({ status }) => setGuestAudio(status);
 
     // Host reconnection — rejoin room on socket reconnect
     const onReconnect = () => {
       if (room.id) sk.emit("host_rejoin", { roomId: room.id });
     };
-    sk.on("connect", onReconnect);
+
+    const subs = [
+      ["followup_signal", onFollowup],
+      ["speaker_sr_status", onSpeakerSR],
+      ["reaction_received", onReaction],
+      ["transcript_update", onTranscript],
+      ["webrtc_offer", onOffer],
+      ["webrtc_ice", onIce],
+      ["audio_frame", onAudioFrame],
+      ["speaker_audio_status", onGuestAudio],
+      ["connect", onReconnect],
+    ];
+    subs.forEach(([ev, fn]) => sk.on(ev, fn));
 
     return () => {
-      [
-        "followup_signal",
-        "speaker_sr_status",
-        "reaction_received",
-        "transcript_update",
-        "webrtc_offer",
-        "webrtc_ice",
-        "join_request",
-        "connect",
-      ].forEach((e) => sk.off(e));
+      // Remove only OUR handlers; other parts of the app listen to the same events.
+      subs.forEach(([ev, fn]) => sk.off(ev, fn));
+      clearInterval(pathTimer);
       if (pc.current) {
         try { pc.current.close(); } catch {}
         pc.current = null;
       }
+      pcConnected.current = false;
+      levelWatch.current?.stop();
+      levelWatch.current = null;
+      player.current?.stop();
+      player.current = null;
       if (recognition.current) {
         const r = recognition.current;
         recognition.current = null;
@@ -306,14 +399,65 @@ export default function HostDash({ room, onEnd }) {
   }, [room?.id]);
 
   useEffect(() => {
+    audioOnRef.current = audioOn;
+    player.current?.setMuted(!audioOn);
     if (audio.current) {
-      audio.current.muted = !audioOn;
+      audio.current.muted = !audioOn || !!player.current?.active;
       if (audioOn && audio.current.srcObject)
         audio.current.play().catch(() => {});
     }
   }, [audioOn]);
 
-  const joinUrl = `${window.location.origin}?room=${room.id}`;
+  // A new speaker (or none): drop the previous speaker's audio link and status.
+  const speakerId = room.currentSpeaker?.id || null;
+  useEffect(() => {
+    setAudioPath(null);
+    setGuestAudio(null);
+    setAudioLate(false);
+    if (!speakerId) return;
+    return () => {
+      if (pc.current) {
+        try { pc.current.close(); } catch {}
+        pc.current = null;
+      }
+      pcConnected.current = false;
+      levelWatch.current?.stop();
+      levelWatch.current = null;
+      player.current?.reset();
+      remoteStream.current = null;
+      if (audio.current) audio.current.srcObject = null;
+    };
+  }, [speakerId]);
+
+  // Say so if a speaker is live but nothing has arrived after a while.
+  useEffect(() => {
+    if (!speakerId || audioPath) {
+      setAudioLate(false);
+      return;
+    }
+    const t = setTimeout(() => setAudioLate(true), 9000);
+    return () => clearTimeout(t);
+  }, [speakerId, audioPath]);
+
+  const { base: joinBase, mode: joinMode } = useJoinBase();
+  const joinUrl = `${joinBase}?room=${room.id}`;
+  const joinNote = JOIN_MODE_NOTE[joinMode] || null;
+  const speakerName = room.currentSpeaker?.name || "The guest";
+  const guestProblem = GUEST_AUDIO_PROBLEM[guestAudio]?.(speakerName) || null;
+  const audioStatus = guestProblem
+    ? { tone: "bad", text: guestProblem }
+    : audioPath === "direct"
+      ? { tone: "good", text: "Audio connected · direct link" }
+      : audioPath === "relay"
+        ? { tone: "good", text: "Audio connected · relayed through the server" }
+        : audioLate
+          ? {
+              tone: "warn",
+              text: `No audio from ${speakerName}'s phone yet. Ask them to keep the page open and allow the microphone.`,
+            }
+          : { tone: "muted", text: `Connecting to ${speakerName}'s microphone…` };
+  const getLevel = () =>
+    Math.max(levelWatch.current?.level || 0, player.current?.active ? player.current.level : 0);
   const presenterUrl = `${window.location.origin}?presenter=${room.id}`;
   const currentSpeaker = room.currentSpeaker;
 
@@ -390,7 +534,7 @@ export default function HostDash({ room, onEnd }) {
         </div>
       )}
 
-      <audio ref={audio} autoPlay playsInline muted={!audioOn} />
+      <audio ref={audio} autoPlay playsInline muted={!audioOn || audioPath === "relay"} />
 
       {/* ────────── Audio blocked banner ────────── */}
       {audioBlocked && (
@@ -513,6 +657,7 @@ export default function HostDash({ room, onEnd }) {
               if (!audioOn) enableAudio();
               else {
                 setAudioOn(false);
+                player.current?.setMuted(true);
                 if (audio.current) audio.current.muted = true;
               }
             }}
@@ -750,9 +895,10 @@ export default function HostDash({ room, onEnd }) {
                   <LinkedInBadge url={currentSpeaker.linkedin} size={40} />
                 </div>
               )}
-              <div className="mx-auto max-w-xs mb-5">
-                <Waveform active color="var(--live)" height={40} bars={36} />
+              <div className="mx-auto max-w-xs mb-3">
+                <LevelMeter getLevel={getLevel} color="var(--live)" height={40} bars={36} />
               </div>
+              <AudioStatus status={audioStatus} />
               <div
                 className="pt-4 flex items-center justify-center gap-3 border-t"
                 style={{ borderColor: "var(--line)" }}
@@ -821,6 +967,15 @@ export default function HostDash({ room, onEnd }) {
                 </code>
                 <CopyBtn text={joinUrl} />
               </div>
+              {joinNote && (
+                <p
+                  className="text-xs mt-4 mx-auto max-w-sm rounded-[10px] px-3 py-2 text-left"
+                  style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}
+                  data-testid="join-note"
+                >
+                  {joinNote}
+                </p>
+              )}
             </div>
           )}
         </main>
@@ -860,6 +1015,9 @@ export default function HostDash({ room, onEnd }) {
                   LIVE
                 </span>
               </div>
+              <div className="mt-2">
+                <AudioStatus status={audioStatus} />
+              </div>
             </div>
           ) : (
             <div className="text-center">
@@ -876,6 +1034,14 @@ export default function HostDash({ room, onEnd }) {
                 </code>{" "}
                 <CopyBtn text={joinUrl} />
               </p>
+              {joinNote && (
+                <p
+                  className="text-xs mt-3 rounded-[10px] px-3 py-2 text-left"
+                  style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}
+                >
+                  {joinNote}
+                </p>
+              )}
             </div>
           )}
         </Card>

@@ -7,15 +7,72 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const https = require('https');
+const { execFileSync } = require('child_process');
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3001;
 const JWT_SECRET = process.env.JWT_SECRET || '292dbe5a65bfc136b1304ade415f8e79034e8a0872bc4f32c0fa0547564147b1bc90993151359a236d16d8bf2cd3d7a1ae8965ac0d49a41386811c91321bebbb';
 if (!process.env.JWT_SECRET) console.warn('⚠️  JWT_SECRET not set in env — using built-in fallback. Set JWT_SECRET in production!');
 // Try 'dist_out' first (new), then 'dist' (legacy) for backwards compat
-const CLIENT_DIST = fs.existsSync(path.join(__dirname, 'client', 'dist_out'))
-  ? path.join(__dirname, 'client', 'dist_out')
-  : path.join(__dirname, 'client', 'dist');
+const CLIENT_DIST = process.env.CLIENT_DIST
+  ? path.resolve(process.env.CLIENT_DIST)
+  : fs.existsSync(path.join(__dirname, 'client', 'dist_out'))
+    ? path.join(__dirname, 'client', 'dist_out')
+    : path.join(__dirname, 'client', 'dist');
+
+// ─── Where guests reach this server ──────────────────────────────────────────
+// Phones only allow the microphone on https pages. A hosted deployment (Render
+// etc.) already has https. When running on a laptop we also open a second,
+// self-signed https port so phones on the same Wi-Fi can use their mic.
+const IS_HOSTED = !!(process.env.RENDER || process.env.DYNO || process.env.NODE_ENV === 'production');
+const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+const HTTPS_PORT = Number(process.env.HTTPS_PORT) || 3443;
+const WANT_LOCAL_HTTPS = !IS_HOSTED && process.env.LOCAL_HTTPS !== '0';
+let localHttpsReady = false;
+
+function lanIPs() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const ni of list || []) {
+      if (ni.family === 'IPv4' && !ni.internal && !ni.address.startsWith('169.254.')) out.push(ni.address);
+    }
+  }
+  return out;
+}
+
+// Create (or reuse) a self-signed certificate for the local https port.
+// Uses the openssl command that ships with macOS/Linux; returns null if absent.
+function loadLocalCert() {
+  const dir = path.join(__dirname, '.certs');
+  const keyFile = path.join(dir, 'local-key.pem');
+  const certFile = path.join(dir, 'local-cert.pem');
+  const metaFile = path.join(dir, 'hosts.json');
+  const ips = lanIPs();
+  try {
+    const known = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    if (ips.every(ip => known.includes(ip)) && fs.existsSync(keyFile) && fs.existsSync(certFile)) {
+      return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) };
+    }
+  } catch { /* no usable cert yet */ }
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const san = ['DNS:localhost', 'IP:127.0.0.1', ...ips.map(ip => `IP:${ip}`)].join(',');
+    const base = ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '365',
+      '-keyout', keyFile, '-out', certFile, '-subj', '/CN=SpeakApp Local'];
+    try {
+      execFileSync('openssl', [...base, '-addext', `subjectAltName=${san}`], { stdio: 'ignore' });
+    } catch {
+      execFileSync('openssl', base, { stdio: 'ignore' }); // very old openssl: no -addext
+    }
+    fs.writeFileSync(metaFile, JSON.stringify(ips));
+    return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) };
+  } catch (e) {
+    console.warn('⚠️  Could not create a local https certificate (is openssl installed?):', e.message);
+    return null;
+  }
+}
 const ROOM_STALE_MS = 2 * 60 * 60 * 1000; // 2h — auto-cleanup stale rooms
 
 // ─── Database (in-memory) ────────────────────────────────────────────────────
@@ -369,6 +426,18 @@ const server = http.createServer(app);
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 
+// A phone that opens the plain-http address can never use its microphone, so
+// when the local https port is up, send page loads there. Never applies to
+// localhost (already a secure context) or to requests arriving via a proxy/tunnel.
+app.use((req, res, next) => {
+  if (!localHttpsReady || req.secure || req.method !== 'GET') return next();
+  if (req.headers['x-forwarded-proto'] || req.headers['x-forwarded-for']) return next();
+  if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) return next();
+  const host = String(req.headers.host || '').replace(/:\d+$/, '');
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '[::1]') return next();
+  res.redirect(302, `https://${host}:${HTTPS_PORT}${req.originalUrl}`);
+});
+
 // Serve built frontend
 if (fs.existsSync(CLIENT_DIST)) {
   app.use(express.static(CLIENT_DIST));
@@ -409,6 +478,76 @@ function authMiddleware(req) {
 // ─── REST API ────────────────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', rooms: rooms.size, users: users.size, uptime: Math.floor(process.uptime()) });
+});
+
+// Where should the QR code point? (see the "Where guests reach this server" notes)
+app.get('/api/net-info', (_req, res) => {
+  const ip = lanIPs()[0];
+  res.json({
+    hosted: IS_HOSTED,
+    publicUrl: PUBLIC_URL || null,
+    lanHttpsUrl: localHttpsReady && ip ? `https://${ip}:${HTTPS_PORT}` : null,
+  });
+});
+
+// ─── ICE servers for WebRTC ──────────────────────────────────────────────────
+// STUN is free and always included. TURN (needed for a *direct* link between
+// strict networks) is optional: without it the app relays the speaker's audio
+// through this server instead, so the host always hears the guest.
+// Configure any ONE of these in the environment to add TURN:
+//   TURN_URLS (comma separated) + TURN_USERNAME + TURN_CREDENTIAL
+//   METERED_DOMAIN (e.g. myapp.metered.live) + METERED_API_KEY
+//   CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN
+const STUN_SERVERS = [
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+];
+let turnCache = { at: 0, servers: [] };
+
+async function fetchTurnServers() {
+  if (Date.now() - turnCache.at < 10 * 60 * 1000) return turnCache.servers;
+  const servers = [];
+  if (process.env.TURN_URLS && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
+    servers.push({
+      urls: process.env.TURN_URLS.split(',').map(u => u.trim()).filter(Boolean),
+      username: process.env.TURN_USERNAME,
+      credential: process.env.TURN_CREDENTIAL,
+    });
+  }
+  try {
+    if (process.env.METERED_DOMAIN && process.env.METERED_API_KEY) {
+      const r = await fetch(`https://${process.env.METERED_DOMAIN}/api/v1/turn/credentials?apiKey=${encodeURIComponent(process.env.METERED_API_KEY)}`,
+        { signal: AbortSignal.timeout(4000) });
+      if (r.ok) {
+        const list = await r.json();
+        if (Array.isArray(list)) servers.push(...list.filter(x => String(x.urls).includes('turn')));
+      } else console.warn('⚠️  Metered TURN credentials failed: HTTP', r.status);
+    }
+  } catch (e) { console.warn('⚠️  Metered TURN credentials failed:', e.message); }
+  try {
+    if (process.env.CLOUDFLARE_TURN_KEY_ID && process.env.CLOUDFLARE_TURN_API_TOKEN) {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${process.env.CLOUDFLARE_TURN_KEY_ID}/credentials/generate-ice-servers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_TURN_API_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl: 86400 }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        const list = Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers];
+        servers.push(...list.filter(x => x && JSON.stringify(x.urls).includes('turn')));
+      } else console.warn('⚠️  Cloudflare TURN credentials failed: HTTP', r.status);
+    }
+  } catch (e) { console.warn('⚠️  Cloudflare TURN credentials failed:', e.message); }
+  turnCache = { at: Date.now(), servers };
+  return servers;
+}
+
+app.get('/api/ice', async (_req, res) => {
+  let turn = [];
+  try { turn = await fetchTurnServers(); } catch { /* STUN only */ }
+  res.set('Cache-Control', 'no-store');
+  res.json({ iceServers: [...STUN_SERVERS, ...turn], hasTurn: turn.length > 0 });
 });
 
 // Translation proxy (avoids CORS issues with Google Translate)
@@ -859,8 +998,10 @@ io.on('connection', (socket) => {
   socket.on('webrtc_offer', ({ roomId, offer }) => {
     const room = validateRoomMember(socket, roomId);
     if (!room) return console.warn(`⚠️ WebRTC offer rejected: ${socket.id.slice(0, 6)} not in ${roomId}`);
-    // Only attendees send offers (to host)
+    // Only the current speaker sends offers (to the host). Anyone else's offer
+    // would replace the live speaker's audio link on the host.
     if (socket.id === room.hostSocketId) return; // host doesn't send offers
+    if (room.currentSpeaker?.id !== socket.id) return;
     console.log(`📡 Offer: ${socket.id.slice(0, 6)} → host [${roomId}]`);
     io.to(room.hostSocketId).emit('webrtc_offer', { from: socket.id, offer, roomId: room.id });
   });
@@ -881,6 +1022,7 @@ io.on('connection', (socket) => {
     if (!room) return;
     // Route: attendee→host or host→specific attendee (NEVER attendee→attendee)
     const isHost = socket.id === room.hostSocketId;
+    if (!isHost && room.currentSpeaker?.id !== socket.id) return; // only the speaker has a link
     const target = isHost ? to : room.hostSocketId; // attendees always send to host
     if (!target) return;
     // Verify target is in room
@@ -897,6 +1039,37 @@ io.on('connection', (socket) => {
     // Tell attendee to create a new offer
     io.to(socket.id).emit('webrtc_renegotiate_ack');
     console.log(`🔄 Renegotiation requested in ${roomId}`);
+  });
+
+  // ─── Audio relay (guaranteed path) ───────────────────────────────────
+  // When the speaker's phone and the host cannot form a direct WebRTC link
+  // (strict Wi-Fi, mobile data, no TURN), the phone sends small PCM frames
+  // here and we pass them straight to the host. Only the current speaker may
+  // send, and frames go only to the host of that speaker's room.
+  socket.on('audio_frame', (frame) => {
+    if (!frame || typeof frame !== 'object') return;
+    const room = validateSpeaker(socket, frame.roomId);
+    if (!room || !room.hostSocketId) return;
+    const data = frame.data;
+    const size = data ? (data.byteLength ?? data.length ?? 0) : 0;
+    if (!size || size > 16384) return; // one frame is ~1.3 KB; drop anything odd
+    io.to(room.hostSocketId).emit('audio_frame', {
+      seq: Number(frame.seq) || 0,
+      rate: Number(frame.rate) || 16000,
+      data,
+    });
+  });
+
+  // The speaker's phone reports what its microphone is doing, so the host can
+  // see *why* there is no sound (mic blocked, insecure link, relayed, ...).
+  socket.on('speaker_audio_status', (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    const room = validateSpeaker(socket, msg.roomId);
+    if (!room || !room.hostSocketId) return;
+    const allowed = ['starting', 'direct', 'relay', 'insecure', 'mic-denied', 'no-mic', 'mic-error', 'mic-silent', 'mic-ok'];
+    if (!allowed.includes(msg.status)) return;
+    io.to(room.hostSocketId).emit('speaker_audio_status', { status: msg.status });
+    console.log(`🎧 Speaker audio [${room.id}]: ${msg.status}`);
   });
 
   socket.on('transcript_update', ({ roomId, text, speaker }) => {
@@ -1010,8 +1183,28 @@ app.get('*', (req, res) => {
 });
 
 // ─── Start ───────────────────────────────────────────────────────────────────
+function startLocalHttps() {
+  if (!WANT_LOCAL_HTTPS) return;
+  const cert = loadLocalCert();
+  if (!cert) return;
+  const httpsServer = https.createServer(cert, app);
+  httpsServer.on('error', (e) => {
+    localHttpsReady = false;
+    console.warn(`⚠️  Local https port ${HTTPS_PORT} unavailable (${e.code || e.message}). Phones on Wi-Fi will not get microphone access; set HTTPS_PORT to a free port.`);
+  });
+  io.attach(httpsServer);
+  httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+    localHttpsReady = true;
+    const ip = lanIPs()[0];
+    console.log(`🔒 Local https for phones on this Wi-Fi: https://${ip || 'localhost'}:${HTTPS_PORT}`);
+    console.log('   (phones show a one-time "connection is not private" warning — tap Advanced → Proceed)\n');
+  });
+}
+
 seedAdmin().then(() => {
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n🎤 SpeakApp running on port ${PORT}\n`);
+    console.log(`\n🎤 SpeakApp running on port ${PORT}`);
+    console.log(`   Host dashboard on this computer: http://localhost:${PORT}\n`);
+    startLocalHttps();
   });
 });
