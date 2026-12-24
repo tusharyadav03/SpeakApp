@@ -16,14 +16,16 @@ export default function TranscriptPanel({ transcript, compact = false }) {
   useEffect(() => {
     if (window.speechSynthesis) {
       window.speechSynthesis.getVoices();
-      window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () =>
+        window.speechSynthesis.getVoices();
     }
   }, []);
 
   // Auto-scroll
   useEffect(() => {
     setTimeout(() => {
-      if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      if (scrollRef.current)
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }, 50);
   }, [transcript, translated]);
 
@@ -51,58 +53,44 @@ export default function TranscriptPanel({ transcript, compact = false }) {
     transcript.forEach((entry) => {
       const key = `${entry.id}-${lang}`;
 
-      if (lang === "en") {
-        if (audioOn && !spokenIds.current.has(key)) {
-          spokenIds.current.add(key);
-          speakText(entry.text, "en", entry.beeped || false);
-        }
-        return;
-      }
-
       if (translated[key] !== undefined) return;
 
       setTranslated((prev) => ({ ...prev, [key]: null }));
 
-      if (entry.beeped && entry.originalText) {
-        translateAndFilter(entry.originalText, lang).then(({ translated: result }) => {
-          setTranslated((prev) => ({ ...prev, [key]: result }));
-          if (audioOn && !spokenIds.current.has(key)) {
-            spokenIds.current.add(key);
-            speakText(result, lang, true);
-          }
-        });
-      } else {
-        translateText(entry.text, lang).then((result) => {
-          setTranslated((prev) => ({ ...prev, [key]: result }));
-          if (audioOn && !spokenIds.current.has(key)) {
-            spokenIds.current.add(key);
-            speakText(result, lang, false);
-          }
-        });
-      }
+      const translation =
+        entry.beeped && entry.originalText
+          ? translateAndFilter(entry.originalText, lang).then(
+              ({ translated: result }) => result,
+            )
+          : translateText(entry.text, lang);
+
+      translation.then((result) => {
+        setTranslated((prev) => ({ ...prev, [key]: result }));
+        if (audioOn && !spokenIds.current.has(key)) {
+          spokenIds.current.add(key);
+          speakText(result, lang, entry.beeped || false);
+        }
+      });
     });
   }, [transcript.length, lang, audioOn]);
 
   // When audio is toggled on, speak most recent entry
   useEffect(() => {
-    if (!audioOn) { stopAllTTS(); spokenIds.current.clear(); return; }
+    if (!audioOn) {
+      stopAllTTS();
+      spokenIds.current.clear();
+      return;
+    }
     const last = transcript[transcript.length - 1];
     if (last) {
       const key = `${last.id}-${lang}`;
-      if (lang === "en") {
-        if (!spokenIds.current.has(key)) {
-          spokenIds.current.add(key);
-          speakText(last.text, "en", last.beeped || false);
-        }
-      } else {
-        const t = translated[key];
-        if (t && !spokenIds.current.has(key)) {
-          spokenIds.current.add(key);
-          speakText(t, lang, last.beeped || false);
-        }
+      const t = translated[key];
+      if (t && !spokenIds.current.has(key)) {
+        spokenIds.current.add(key);
+        speakText(t, lang, last.beeped || false);
       }
     }
-  }, [audioOn]);
+  }, [audioOn, translated]);
 
   return (
     <div className={`flex flex-col ${compact ? "" : "p-4"} h-full`}>
@@ -142,34 +130,52 @@ export default function TranscriptPanel({ transcript, compact = false }) {
         </div>
       </div>
       <div className="mb-2 text-xs flex items-center gap-1.5 shrink-0 text-blue-500">
-        <Globe size={11} /> {LANGUAGES.find((l) => l.code === lang)?.label || lang}
+        <Globe size={11} />{" "}
+        {LANGUAGES.find((l) => l.code === lang)?.label || lang}
         {audioOn && <span className="ml-1 text-emerald-600">• Audio on</span>}
       </div>
       <div ref={scrollRef} className="flex-1 overflow-y-auto space-y-2 min-h-0">
         {!transcript.length ? (
-          <p className="text-sm text-slate-400 italic">Transcript appears here when someone speaks...</p>
-        ) : transcript.map((e, i) => {
-          const key = `${e.id}-${lang}`;
-          const t = lang === "en" ? e.text : translated[key];
-          return (
-            <div key={e.id || i} className={`rounded-xl p-3 ${
-              e.beeped ? "bg-red-50 border border-red-200" : "bg-slate-50 border border-slate-100"
-            }`}>
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-xs text-blue-600">{e.speaker}</span>
-                {e.beeped && <span className="text-[10px] font-medium text-red-500">• filtered</span>}
+          <p className="text-sm text-slate-400 italic">
+            Transcript appears here when someone speaks...
+          </p>
+        ) : (
+          transcript.map((e, i) => {
+            const key = `${e.id}-${lang}`;
+            const t = translated[key];
+            return (
+              <div
+                key={e.id || i}
+                className={`rounded-xl p-3 ${
+                  e.beeped
+                    ? "bg-red-50 border border-red-200"
+                    : "bg-slate-50 border border-slate-100"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-xs text-blue-600">
+                    {e.speaker}
+                  </span>
+                  {e.beeped && (
+                    <span className="text-[10px] font-medium text-red-500">
+                      • filtered
+                    </span>
+                  )}
+                </div>
+                {t === null || t === undefined ? (
+                  <p className="mt-1 text-sm text-slate-400 italic animate-pulse">
+                    Translating...
+                  </p>
+                ) : (
+                  <p className="mt-1 text-sm text-slate-700">{t}</p>
+                )}
+                {t && t !== e.text && (
+                  <p className="mt-1 text-xs text-slate-400 italic">{e.text}</p>
+                )}
               </div>
-              {t === null || t === undefined ? (
-                <p className="mt-1 text-sm text-slate-400 italic animate-pulse">Translating...</p>
-              ) : (
-                <p className="mt-1 text-sm text-slate-700">{t}</p>
-              )}
-              {lang !== "en" && t && t !== e.text && (
-                <p className="mt-1 text-xs text-slate-400 italic">{e.text}</p>
-              )}
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
     </div>
   );

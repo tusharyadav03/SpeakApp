@@ -39,174 +39,174 @@ Object.values(naughtyWords).forEach(list => {
 // Add European languages missing from the package + English derivatives
 const extraWords = [
   // English derivatives the package misses
-  'fucker','fuckers','fucked','fucks','fuking','fking','fck','fuk','stfu','gtfo','lmfao',
-  'shithead','shitface','shithole','shitstain','bullshitter','dipshit','horseshit','apeshit',
-  'asshat','asswipe','buttfuck','clusterfuck','mindfuck','skullfuck',
-  'cocksucker','dickhead','dickwad','douchebag','douche',
-  'boner','blowjob','handjob','rimjob','circlejerk',
-  'whoring','slutty','slutbag',
-  'bitchy','bitches','bitching','sonofabitch',
-  'nigga','niggas','nigg3r','n1gger','n1gga',
-  'retard','retarded',
+  'fucker', 'fuckers', 'fucked', 'fucks', 'fuking', 'fking', 'fck', 'fuk', 'stfu', 'gtfo', 'lmfao',
+  'shithead', 'shitface', 'shithole', 'shitstain', 'bullshitter', 'dipshit', 'horseshit', 'apeshit',
+  'asshat', 'asswipe', 'buttfuck', 'clusterfuck', 'mindfuck', 'skullfuck',
+  'cocksucker', 'dickhead', 'dickwad', 'douchebag', 'douche',
+  'boner', 'blowjob', 'handjob', 'rimjob', 'circlejerk',
+  'whoring', 'slutty', 'slutbag',
+  'bitchy', 'bitches', 'bitching', 'sonofabitch',
+  'nigga', 'niggas', 'nigg3r', 'n1gger', 'n1gga',
+  'retard', 'retarded',
 
   // ═══ Romanian (ro) - COMPREHENSIVE ═══
-  'pula','pulă','pizda','pizdă','fut','futut','futu-ți','fututi','futai','muie','muist',
-  'căcat','cacat','rahat','cur','curva','curvă','curvistina','coaie','coaiele',
-  'bulangiu','labagiu','sugipula','dracului','drace','prostituată','prostituata',
-  'nenorocit','nenorocită','nenorocita','poponar','bou','idiot','imbecil','cretin',
-  'tarfa','tâmpit','tampit','fraier','pizdulice','pularau','mamă-ta','mama-ta',
-  'morții tăi','mortii tai','morții mă-tii','suge-o','sugeo','du-te dracu',
-  'pizda mă-tii','bagă-mi-aș','bagamias','futu-ți morții','căcăcios','cacacios',
-  'pizdos','pulangiu','scârbos','scarbos','împuțit','imputit','gunoi',
-  'jigodie','javră','javra','lichea','mizerabil','nenoroc','laba','labă',
+  'pula', 'pulă', 'pizda', 'pizdă', 'fut', 'futut', 'futu-ți', 'fututi', 'futai', 'muie', 'muist',
+  'căcat', 'cacat', 'rahat', 'cur', 'curva', 'curvă', 'curvistina', 'coaie', 'coaiele',
+  'bulangiu', 'labagiu', 'sugipula', 'dracului', 'drace', 'prostituată', 'prostituata',
+  'nenorocit', 'nenorocită', 'nenorocita', 'poponar', 'bou', 'idiot', 'imbecil', 'cretin',
+  'tarfa', 'tâmpit', 'tampit', 'fraier', 'pizdulice', 'pularau', 'mamă-ta', 'mama-ta',
+  'morții tăi', 'mortii tai', 'morții mă-tii', 'suge-o', 'sugeo', 'du-te dracu',
+  'pizda mă-tii', 'bagă-mi-aș', 'bagamias', 'futu-ți morții', 'căcăcios', 'cacacios',
+  'pizdos', 'pulangiu', 'scârbos', 'scarbos', 'împuțit', 'imputit', 'gunoi',
+  'jigodie', 'javră', 'javra', 'lichea', 'mizerabil', 'nenoroc', 'laba', 'labă',
 
   // ═══ Greek (el) - COMPREHENSIVE ═══
-  'γαμώ','γαμω','γαμήσου','γαμησου','γαμημένε','γαμημενε','γαμημένο','γαμημενο',
-  'μαλάκα','μαλακα','μαλάκας','μαλακας','μαλακία','μαλακια','μαλακισμένος','μαλακισμενος',
-  'πούτσα','πουτσα','πούτσο','πουτσο','πουτάνα','πουτανα','πουτανιό','πουτανιο',
-  'σκατά','σκατα','σκατό','σκατο','σκατοφάτσα','σκατοφατσα','σκατόψυχος','σκατοψυχος',
-  'αρχίδι','αρχιδι','αρχίδια','αρχιδια','αρχιδάτος','αρχιδατος',
-  'μουνί','μουνι','μουνιά','μουνια','μουνόπανο','μουνοπανο',
-  'καριόλα','καριολα','καριόλης','καριολης','καθίκι','καθικι',
-  'βρωμιάρα','βρωμιαρα','βρωμιάρης','βρωμιαρης','πούστη','πουστη',
-  'πούστης','πουστης','κωλοτρυπίδα','κωλοτρυπιδα','κωλοβάρα','κωλοβαρα',
-  'κωλαράκος','κωλαρακος','πιπόνι','πιπονι','πιπίνι','πιπινι',
-  'βύζια','βυζια','βυζάρα','βυζαρα','πρωκτός','πρωκτος',
-  'gamo','malaka','poutana','skata','arhidi','mouni','kariola','pousti',
-  'gamiso','gamimene','mounopano','skatomouni','gamisou',
+  'γαμώ', 'γαμω', 'γαμήσου', 'γαμησου', 'γαμημένε', 'γαμημενε', 'γαμημένο', 'γαμημενο',
+  'μαλάκα', 'μαλακα', 'μαλάκας', 'μαλακας', 'μαλακία', 'μαλακια', 'μαλακισμένος', 'μαλακισμενος',
+  'πούτσα', 'πουτσα', 'πούτσο', 'πουτσο', 'πουτάνα', 'πουτανα', 'πουτανιό', 'πουτανιο',
+  'σκατά', 'σκατα', 'σκατό', 'σκατο', 'σκατοφάτσα', 'σκατοφατσα', 'σκατόψυχος', 'σκατοψυχος',
+  'αρχίδι', 'αρχιδι', 'αρχίδια', 'αρχιδια', 'αρχιδάτος', 'αρχιδατος',
+  'μουνί', 'μουνι', 'μουνιά', 'μουνια', 'μουνόπανο', 'μουνοπανο',
+  'καριόλα', 'καριολα', 'καριόλης', 'καριολης', 'καθίκι', 'καθικι',
+  'βρωμιάρα', 'βρωμιαρα', 'βρωμιάρης', 'βρωμιαρης', 'πούστη', 'πουστη',
+  'πούστης', 'πουστης', 'κωλοτρυπίδα', 'κωλοτρυπιδα', 'κωλοβάρα', 'κωλοβαρα',
+  'κωλαράκος', 'κωλαρακος', 'πιπόνι', 'πιπονι', 'πιπίνι', 'πιπινι',
+  'βύζια', 'βυζια', 'βυζάρα', 'βυζαρα', 'πρωκτός', 'πρωκτος',
+  'gamo', 'malaka', 'poutana', 'skata', 'arhidi', 'mouni', 'kariola', 'pousti',
+  'gamiso', 'gamimene', 'mounopano', 'skatomouni', 'gamisou',
 
   // ═══ Bulgarian (bg) - COMPREHENSIVE ═══
-  'еба','ебал','ебаще','ебати','ебаняк','ебах','ебеш',
-  'путка','путки','курва','курви','шибан','шибана','шибано','шибаняк',
-  'мамка','мамкаму','мамкати','майната','майнатати',
-  'педал','педали','педераст','педерас','гъз','газ',
-  'лайно','лайна','лайнар','лайняк','дупе','дупка','дупета',
-  'копеле','копелдак','простак','простачка','глупак','идиот',
-  'пикая','пикаеш','пикня','лайнарка','куче','кучка',
-  'мърша','мръсница','мършав','мазник','мазна',
-  'боклук','боклуци','смрад','смрадлив','смрадливец',
+  'еба', 'ебал', 'ебаще', 'ебати', 'ебаняк', 'ебах', 'ебеш',
+  'путка', 'путки', 'курва', 'курви', 'шибан', 'шибана', 'шибано', 'шибаняк',
+  'мамка', 'мамкаму', 'мамкати', 'майната', 'майнатати',
+  'педал', 'педали', 'педераст', 'педерас', 'гъз', 'газ',
+  'лайно', 'лайна', 'лайнар', 'лайняк', 'дупе', 'дупка', 'дупета',
+  'копеле', 'копелдак', 'простак', 'простачка', 'глупак', 'идиот',
+  'пикая', 'пикаеш', 'пикня', 'лайнарка', 'куче', 'кучка',
+  'мърша', 'мръсница', 'мършав', 'мазник', 'мазна',
+  'боклук', 'боклуци', 'смрад', 'смрадлив', 'смрадливец',
 
   // ═══ Croatian / Serbian / Bosnian (hr) - COMPREHENSIVE ═══
-  'jebem','jebati','jebiga','jebote','jebanje','jebo','jebala','jebač','jebac',
-  'kurac','kurčina','kurcina','kurceva','pička','picka','pičkica','pickica',
-  'sranje','srat','sranje','srao','usrao','posrao','usrana',
-  'kurva','kurve','kurvanje','kurvetina','govno','govnar','govnarija','govnara',
-  'drolja','šljiva','sljiva','šupak','supak','šupčina','supcina',
-  'seljačino','seljacino','kreten','kretenu','idiot','budala','budalo',
-  'mamicu ti','majku ti','jebem ti majku','jebem ti mater',
-  'pizda','pizdek','pizdun','pizdunjara',
-  'fukara','šonja','sonja','debil','debilu','glupan','glupane',
-  'konjino','konju','magarac','magarče','smeće','smece',
+  'jebem', 'jebati', 'jebiga', 'jebote', 'jebanje', 'jebo', 'jebala', 'jebač', 'jebac',
+  'kurac', 'kurčina', 'kurcina', 'kurceva', 'pička', 'picka', 'pičkica', 'pickica',
+  'sranje', 'srat', 'sranje', 'srao', 'usrao', 'posrao', 'usrana',
+  'kurva', 'kurve', 'kurvanje', 'kurvetina', 'govno', 'govnar', 'govnarija', 'govnara',
+  'drolja', 'šljiva', 'sljiva', 'šupak', 'supak', 'šupčina', 'supcina',
+  'seljačino', 'seljacino', 'kreten', 'kretenu', 'idiot', 'budala', 'budalo',
+  'mamicu ti', 'majku ti', 'jebem ti majku', 'jebem ti mater',
+  'pizda', 'pizdek', 'pizdun', 'pizdunjara',
+  'fukara', 'šonja', 'sonja', 'debil', 'debilu', 'glupan', 'glupane',
+  'konjino', 'konju', 'magarac', 'magarče', 'smeće', 'smece',
 
   // ═══ Slovak (sk) - COMPREHENSIVE ═══
-  'kurva','kurvy','kurvin','jebať','jebat','jebem','jebnutý','jebnuty',
-  'piča','pica','pičoviny','picoviny','kokot','kokotina','kokoti',
-  'čurák','curak','čurina','curina','hovno','hovná','hovna','hovnivál','hovnival',
-  'sráč','srac','srať','srat','zasraný','zasrany','posrať','posrat',
-  'debil','debilný','debilny','kretén','kreten','idiot','blbec','blb',
-  'hajzel','hajzlík','hajzlik','dement','dementi',
-  'mrdať','mrdat','mrdka','zmrd','zmrdi','zmrdovi',
-  'šľapka','slapka','štetka','stetka','kurvik','pobehlica',
-  'prasa','prašivý','prasivy','hovädina','hovadina',
+  'kurva', 'kurvy', 'kurvin', 'jebať', 'jebat', 'jebem', 'jebnutý', 'jebnuty',
+  'piča', 'pica', 'pičoviny', 'picoviny', 'kokot', 'kokotina', 'kokoti',
+  'čurák', 'curak', 'čurina', 'curina', 'hovno', 'hovná', 'hovna', 'hovnivál', 'hovnival',
+  'sráč', 'srac', 'srať', 'srat', 'zasraný', 'zasrany', 'posrať', 'posrat',
+  'debil', 'debilný', 'debilny', 'kretén', 'kreten', 'idiot', 'blbec', 'blb',
+  'hajzel', 'hajzlík', 'hajzlik', 'dement', 'dementi',
+  'mrdať', 'mrdat', 'mrdka', 'zmrd', 'zmrdi', 'zmrdovi',
+  'šľapka', 'slapka', 'štetka', 'stetka', 'kurvik', 'pobehlica',
+  'prasa', 'prašivý', 'prasivy', 'hovädina', 'hovadina',
 
   // ═══ Slovenian (sl) - COMPREHENSIVE ═══
-  'kurba','kurbe','kurac','kurec','jebati','jebem','jebiga',
-  'pizda','pizdek','pizdun','sranje','srat','usrat','zasran',
-  'drek','dreka','drekov','fukati','fuka','pofukana','pofukan',
-  'zajebi','zajebavat','zajebancija','mater','v materino','mamina',
-  'prasica','prasec','svinja','kreten','idiot','debil',
-  'peder','pedercek','kurvin','kurbin','skurjen',
-  'govnar','govno','dristati','dristje','smrad','smrdljiv',
-  'tepec','bedak','bedakov','butec','butelj',
+  'kurba', 'kurbe', 'kurac', 'kurec', 'jebati', 'jebem', 'jebiga',
+  'pizda', 'pizdek', 'pizdun', 'sranje', 'srat', 'usrat', 'zasran',
+  'drek', 'dreka', 'drekov', 'fukati', 'fuka', 'pofukana', 'pofukan',
+  'zajebi', 'zajebavat', 'zajebancija', 'mater', 'v materino', 'mamina',
+  'prasica', 'prasec', 'svinja', 'kreten', 'idiot', 'debil',
+  'peder', 'pedercek', 'kurvin', 'kurbin', 'skurjen',
+  'govnar', 'govno', 'dristati', 'dristje', 'smrad', 'smrdljiv',
+  'tepec', 'bedak', 'bedakov', 'butec', 'butelj',
 
   // ═══ Estonian (et) - COMPREHENSIVE ═══
-  'kurat','krt','kuradi','kuradima','kuratlik',
-  'türa','tura','türapea','turapea','türanahk','turanahk',
-  'perse','perses','persse','persevest','perseauk',
-  'munn','munni','munnike','keps','kepsti','kepime',
-  'jobu','jobukas','nussima','nussida','nussi',
-  'lits','litsi','litslik','hoor','hooratama',
-  'sitt','sitta','sittunud','pask','paska','paskane',
-  'raisk','raisapea','kuu','kuuse','loll','lollike',
-  'tölp','tolp','idioot','debiilik','debiil',
-  'nõme','nome','tibla','kretiin','kretiinlik',
+  'kurat', 'krt', 'kuradi', 'kuradima', 'kuratlik',
+  'türa', 'tura', 'türapea', 'turapea', 'türanahk', 'turanahk',
+  'perse', 'perses', 'persse', 'persevest', 'perseauk',
+  'munn', 'munni', 'munnike', 'keps', 'kepsti', 'kepime',
+  'jobu', 'jobukas', 'nussima', 'nussida', 'nussi',
+  'lits', 'litsi', 'litslik', 'hoor', 'hooratama',
+  'sitt', 'sitta', 'sittunud', 'pask', 'paska', 'paskane',
+  'raisk', 'raisapea', 'kuu', 'kuuse', 'loll', 'lollike',
+  'tölp', 'tolp', 'idioot', 'debiilik', 'debiil',
+  'nõme', 'nome', 'tibla', 'kretiin', 'kretiinlik',
 
   // ═══ Latvian (lv) - COMPREHENSIVE ═══
-  'dirsā','dirsa','dirsai','dirsēt','dirset','dirsāt','dirsat',
-  'pīzda','pizda','pīzdec','pizdec','pīzdīt','pizdit','pīzdiens','pizdiens',
-  'sūdā','suda','sūds','suds','sasūdīt','sasudit',
-  'kuce','kuces','kucēns','kucens','kuča','kuca',
-  'pidars','pidari','pidarasts','pidarast','pidarass',
-  'mauka','maukas','mauka','maukošana','maukosana',
-  'dirst','dirsties','piedirst','piedirsi',
-  'draņķis','drankis','draņķīgs','drankigs',
-  'muļķis','mulkis','debīls','debils','idiots',
-  'pakaļa','pakala','pakaļā','pakala',
-  'pists','pistā','pista','pisties','izpist',
+  'dirsā', 'dirsa', 'dirsai', 'dirsēt', 'dirset', 'dirsāt', 'dirsat',
+  'pīzda', 'pizda', 'pīzdec', 'pizdec', 'pīzdīt', 'pizdit', 'pīzdiens', 'pizdiens',
+  'sūdā', 'suda', 'sūds', 'suds', 'sasūdīt', 'sasudit',
+  'kuce', 'kuces', 'kucēns', 'kucens', 'kuča', 'kuca',
+  'pidars', 'pidari', 'pidarasts', 'pidarast', 'pidarass',
+  'mauka', 'maukas', 'mauka', 'maukošana', 'maukosana',
+  'dirst', 'dirsties', 'piedirst', 'piedirsi',
+  'draņķis', 'drankis', 'draņķīgs', 'drankigs',
+  'muļķis', 'mulkis', 'debīls', 'debils', 'idiots',
+  'pakaļa', 'pakala', 'pakaļā', 'pakala',
+  'pists', 'pistā', 'pista', 'pisties', 'izpist',
 
   // ═══ Lithuanian (lt) - COMPREHENSIVE ═══
-  'šūdas','sudas','šūdo','sudo','šūdžius','sudzius','šūdinus','sudinus',
-  'bybys','bybio','bybi','bybipalaikis',
-  'kalė','kale','kalės','kales','kalyt','kalyte',
-  'pyzda','pyzdos','pyzdec','pyzdalūpis','pyzdalupis',
-  'rupūžė','rupuze','rupūžės','rupuzes',
-  'subinė','subine','subines','subinės','subinėn','subinen',
-  'pist','pisti','nupist','nupisti','papist','papisti',
-  'nusimaut','mautyti','maut','nusimautyti',
-  'krūtys','krutys','krūtines','krutines',
-  'debil','debile','debilu','debilai',
-  'kekšė','kekse','paleistuvė','paleistuve','paleistuvis',
-  'šikna','sikna','šiknas','siknas','šiknasparys','siknasparys',
-  'blet','blemba','blyn',
+  'šūdas', 'sudas', 'šūdo', 'sudo', 'šūdžius', 'sudzius', 'šūdinus', 'sudinus',
+  'bybys', 'bybio', 'bybi', 'bybipalaikis',
+  'kalė', 'kale', 'kalės', 'kales', 'kalyt', 'kalyte',
+  'pyzda', 'pyzdos', 'pyzdec', 'pyzdalūpis', 'pyzdalupis',
+  'rupūžė', 'rupuze', 'rupūžės', 'rupuzes',
+  'subinė', 'subine', 'subines', 'subinės', 'subinėn', 'subinen',
+  'pist', 'pisti', 'nupist', 'nupisti', 'papist', 'papisti',
+  'nusimaut', 'mautyti', 'maut', 'nusimautyti',
+  'krūtys', 'krutys', 'krūtines', 'krutines',
+  'debil', 'debile', 'debilu', 'debilai',
+  'kekšė', 'kekse', 'paleistuvė', 'paleistuve', 'paleistuvis',
+  'šikna', 'sikna', 'šiknas', 'siknas', 'šiknasparys', 'siknasparys',
+  'blet', 'blemba', 'blyn',
 
   // ═══ Ukrainian (uk) - COMPREHENSIVE ═══
-  'блядь','бляді','блядськи','бляха','бляхамуха',
-  'хуй','хуя','хує','хуєсос','хуїв','хуйня','хуйло',
-  'курва','курви','курвин','курвисько',
-  'сука','суки','сучка','сучий','сучара',
-  'залупа','залупний','залупитись',
-  'дрочити','дрочила','дрочун',
-  'їбати','їбаний','їбанько','їбать','їбальник',
-  'пизда','піздюк','піздец','піздити','піздюлі',
-  'мудак','мудила','мудозвін','мудозвон',
-  'сраний','сранка','сратися','засранець','засранка',
-  'лайно','гівно','гівнюк','гівняк',
-  'дупа','жопа','жопний','жопастий',
-  'підар','підарас','підарасина',
-  'падлюка','потвора','виродок','покидьок',
+  'блядь', 'бляді', 'блядськи', 'бляха', 'бляхамуха',
+  'хуй', 'хуя', 'хує', 'хуєсос', 'хуїв', 'хуйня', 'хуйло',
+  'курва', 'курви', 'курвин', 'курвисько',
+  'сука', 'суки', 'сучка', 'сучий', 'сучара',
+  'залупа', 'залупний', 'залупитись',
+  'дрочити', 'дрочила', 'дрочун',
+  'їбати', 'їбаний', 'їбанько', 'їбать', 'їбальник',
+  'пизда', 'піздюк', 'піздец', 'піздити', 'піздюлі',
+  'мудак', 'мудила', 'мудозвін', 'мудозвон',
+  'сраний', 'сранка', 'сратися', 'засранець', 'засранка',
+  'лайно', 'гівно', 'гівнюк', 'гівняк',
+  'дупа', 'жопа', 'жопний', 'жопастий',
+  'підар', 'підарас', 'підарасина',
+  'падлюка', 'потвора', 'виродок', 'покидьок',
 
   // ═══ Luxembourgish (lb) - COMPREHENSIVE ═══
-  'schäissdrek','schäiss','scheiss','dreck','drecksau','dreckig',
-  'leck','leck mech','lecken','houermamm','houer','houerkand',
-  'arschlach','arschloch','aaschlach','vollidiott','idiot',
-  'fotze','fotz','kackbratze','kack','kacken',
-  'wichser','wichsen','hurensohn','huresohn',
-  'fick','ficken','gefickt','fickdech','fickdechen',
-  'schwéng','schwanz','piss','pissen','angepisst',
-  'depp','dummkapp','neisel','schnull','schnëssen',
-  'mëscht','mischt','stronz','kutz','kutzig',
+  'schäissdrek', 'schäiss', 'scheiss', 'dreck', 'drecksau', 'dreckig',
+  'leck', 'leck mech', 'lecken', 'houermamm', 'houer', 'houerkand',
+  'arschlach', 'arschloch', 'aaschlach', 'vollidiott', 'idiot',
+  'fotze', 'fotz', 'kackbratze', 'kack', 'kacken',
+  'wichser', 'wichsen', 'hurensohn', 'huresohn',
+  'fick', 'ficken', 'gefickt', 'fickdech', 'fickdechen',
+  'schwéng', 'schwanz', 'piss', 'pissen', 'angepisst',
+  'depp', 'dummkapp', 'neisel', 'schnull', 'schnëssen',
+  'mëscht', 'mischt', 'stronz', 'kutz', 'kutzig',
 
   // ═══ Missing words from package verification ═══
   // Spanish
-  'joder','jodido','jodidos','jódete','jodete','coger','chingada','chingado','verga','vergón','vergon',
+  'joder', 'jodido', 'jodidos', 'jódete', 'jodete', 'coger', 'chingada', 'chingado', 'verga', 'vergón', 'vergon',
   // Dutch
-  'kanker','kankeren','kankerlijer','tyfuslijer','teringlijer','pokkelijer',
+  'kanker', 'kankeren', 'kankerlijer', 'tyfuslijer', 'teringlijer', 'pokkelijer',
   // Swedish
-  'jävla','jävlar','jävel','skit','skita','skitsnack','hora','horor','horunge','kuksugare','fittkärring',
+  'jävla', 'jävlar', 'jävel', 'skit', 'skita', 'skitsnack', 'hora', 'horor', 'horunge', 'kuksugare', 'fittkärring',
   // Danish
-  'fanden','for fanden','pisse','luder','røvhul','kraftidiot',
+  'fanden', 'for fanden', 'pisse', 'luder', 'røvhul', 'kraftidiot',
   // Finnish
-  'saatana','saatanan','jumalauta','helvetti','paskahousu','mulkku','pillu','huora',
+  'saatana', 'saatanan', 'jumalauta', 'helvetti', 'paskahousu', 'mulkku', 'pillu', 'huora',
   // Czech
-  'píča','pičus','zmrd','vole','hajzl','kurváhoř','zkurvenej','zasranej',
+  'píča', 'pičus', 'zmrd', 'vole', 'hajzl', 'kurváhoř', 'zkurvenej', 'zasranej',
   // Hungarian
-  'baszd','baszni','baszás','baszmeg','baszódj','bazdmeg','gecis','szaros','fasszopó',
+  'baszd', 'baszni', 'baszás', 'baszmeg', 'baszódj', 'bazdmeg', 'gecis', 'szaros', 'fasszopó',
   // Turkish
-  'amına','amina','amk','amcık','amcik','yarrak','yarrağ','yarram','yarramı','orosbuçocuğu','ibne','götveren',
+  'amına', 'amina', 'amk', 'amcık', 'amcik', 'yarrak', 'yarrağ', 'yarram', 'yarramı', 'orosbuçocuğu', 'ibne', 'götveren',
   // French additional
-  'putain de mère','fils de pute','va te faire foutre','nique ta mère','ta gueule',
+  'putain de mère', 'fils de pute', 'va te faire foutre', 'nique ta mère', 'ta gueule',
   // German additional  
-  'scheiß','scheiss','verdammt','verfickt','wichse','schwuchtel','missgeburt',
+  'scheiß', 'scheiss', 'verdammt', 'verfickt', 'wichse', 'schwuchtel', 'missgeburt',
 ].map(w => w.toLowerCase().trim());
 
 extraWords.forEach(w => { if (w.length >= 2) PROFANITY.add(w); });
@@ -214,52 +214,52 @@ extraWords.forEach(w => { if (w.length >= 2) PROFANITY.add(w); });
 console.log(`🚫 Profanity filter loaded: ${PROFANITY.size} words across 40+ languages`);
 
 // Common compound patterns: "[word] fucker", "[word] shit", etc.
-const PROFANITY_SUFFIXES = ['fucker','fucking','shit','shitting','ass','hole','sucker','head','face','bag','wipe','tard'];
-const PROFANITY_PREFIXES = ['mother','sister','brother','father','bull','horse','dumb','jack','smart','dog','rat','butt','shit','ass','cock'];
+const PROFANITY_SUFFIXES = ['fucker', 'fucking', 'shit', 'shitting', 'ass', 'hole', 'sucker', 'head', 'face', 'bag', 'wipe', 'tard'];
+const PROFANITY_PREFIXES = ['mother', 'sister', 'brother', 'father', 'bull', 'horse', 'dumb', 'jack', 'smart', 'dog', 'rat', 'butt', 'shit', 'ass', 'cock'];
 
 // Safe words that should NEVER be filtered (common false positives)
 const SAFELIST = new Set([
   // Common short English words (false positives from multilingual profanity lists)
-  'am','an','con','fan','pot','dam',
-  'ashley','ass','assume','assault','assemble','assembly','assert','assertion','assess','assessment',
-  'asset','assets','assign','assignment','assist','assistant','associate','association',
-  'class','classic','classical','classification','classified','classify','classroom',
-  'brass','grass','glass','mass','massive','pass','passage','passenger','passing','passion','passionate',
-  'compass','embarrass','embassy','harass','harassment',
-  'bass','bassoon','ambassador',
-  'cocktail','cockpit','cockatoo','peacock','hancock','woodcock',
-  'scunthorpe','sussex','essex','middlesex',
-  'therapist','analyst','organism','title','button','document',
-  'dick','dickens','dickson','dictionary',
-  'beaver','dam','hell','hello','damn','dammit',
-  'piss','pistol','piston','piste',
-  'shitake','shiitake',
-  'condom','condolence','condition','conduct','conference','confide','confident',
-  'country','count','counter','counsel','county',
-  'custom','customer','custody',
-  'execute','execution','executive',
-  'homosexual','bisexual','sexual','sexuality',
-  'analysis','analyst','analyze',
-  'angina','regina','vagina',
-  'arsenal','semen','semester','seminar','penthouse','penalty','penetrate',
-  'cumulative','accumulate','cucumber','document','circumstance',
-  'happiness','happiest','therapist',
-  'bigger','digger','trigger','snigger', // keep the safe compound-suffix versions
-  'putter','butter','gutter','cutter','mutter','nutter','stutter','sputter','clutter','flutter','shutter','utter',
+  'am', 'an', 'con', 'fan', 'pot', 'dam',
+  'ashley', 'ass', 'assume', 'assault', 'assemble', 'assembly', 'assert', 'assertion', 'assess', 'assessment',
+  'asset', 'assets', 'assign', 'assignment', 'assist', 'assistant', 'associate', 'association',
+  'class', 'classic', 'classical', 'classification', 'classified', 'classify', 'classroom',
+  'brass', 'grass', 'glass', 'mass', 'massive', 'pass', 'passage', 'passenger', 'passing', 'passion', 'passionate',
+  'compass', 'embarrass', 'embassy', 'harass', 'harassment',
+  'bass', 'bassoon', 'ambassador',
+  'cocktail', 'cockpit', 'cockatoo', 'peacock', 'hancock', 'woodcock',
+  'scunthorpe', 'sussex', 'essex', 'middlesex',
+  'therapist', 'analyst', 'organism', 'title', 'button', 'document',
+  'dick', 'dickens', 'dickson', 'dictionary',
+  'beaver', 'dam', 'hell', 'hello', 'damn', 'dammit',
+  'piss', 'pistol', 'piston', 'piste',
+  'shitake', 'shiitake',
+  'condom', 'condolence', 'condition', 'conduct', 'conference', 'confide', 'confident',
+  'country', 'count', 'counter', 'counsel', 'county',
+  'custom', 'customer', 'custody',
+  'execute', 'execution', 'executive',
+  'homosexual', 'bisexual', 'sexual', 'sexuality',
+  'analysis', 'analyst', 'analyze',
+  'angina', 'regina', 'vagina',
+  'arsenal', 'semen', 'semester', 'seminar', 'penthouse', 'penalty', 'penetrate',
+  'cumulative', 'accumulate', 'cucumber', 'document', 'circumstance',
+  'happiness', 'happiest', 'therapist',
+  'bigger', 'digger', 'trigger', 'snigger', // keep the safe compound-suffix versions
+  'putter', 'butter', 'gutter', 'cutter', 'mutter', 'nutter', 'stutter', 'sputter', 'clutter', 'flutter', 'shutter', 'utter',
   'hooker', // surname
-  'con','concern','concept','conclude','conclusion','concrete','consent','consider','consist','constant',
-  'fan','fancy','fantastic','fantasy','fandom',
-  'sex','sexist','sexism',
-  'hoe','hoer','shoe','shoer',
-  'tit','title','titan','titanium',
-  'pik','pike','spike',
-  'kuk','kuku','kukui',
-  'lul','lull','lullaby',
+  'con', 'concern', 'concept', 'conclude', 'conclusion', 'concrete', 'consent', 'consider', 'consist', 'constant',
+  'fan', 'fancy', 'fantastic', 'fantasy', 'fandom',
+  'sex', 'sexist', 'sexism',
+  'hoe', 'hoer', 'shoe', 'shoer',
+  'tit', 'title', 'titan', 'titanium',
+  'pik', 'pike', 'spike',
+  'kuk', 'kuku', 'kukui',
+  'lul', 'lull', 'lullaby',
 ]);
 
 function filterProfanity(text) {
   let beeped = false;
-  
+
   // STEP 1: Check multi-word phrases first (e.g. "hijo de puta", "son of a bitch")
   let result = text;
   const lowerFull = text.toLowerCase();
@@ -270,18 +270,18 @@ function filterProfanity(text) {
       result = result.replace(regex, (m) => m[0] + '*'.repeat(m.length - 1));
     }
   }
-  
+
   // STEP 2: Check individual words
   const tokens = result.split(/(\s+)/);
   const filtered = tokens.map(word => {
     if (!word.trim()) return word; // whitespace
-    
+
     const clean = word.toLowerCase().replace(/[.,!?;:'"()\-_!@#$%^&*]/g, '');
     if (clean.length < 2) return word;
-    
+
     // Skip safe words
     if (SAFELIST.has(clean)) return word;
-    
+
     // Exact match
     if (PROFANITY.has(clean)) {
       beeped = true;
@@ -289,7 +289,7 @@ function filterProfanity(text) {
       const core = word.slice(0, word.length - punct.length);
       return core[0] + '*'.repeat(Math.max(core.length - 1, 1)) + punct;
     }
-    
+
     // Compound check: "motherfucker", "sisterfucker", "bullshit" etc.
     const lower = clean;
     for (const suffix of PROFANITY_SUFFIXES) {
@@ -309,12 +309,12 @@ function filterProfanity(text) {
         const punct = word.match(/[.,!?;:'"()\-_!@#$%^&*]+$/)?.[0] || '';
         const core = word.slice(0, word.length - punct.length);
         return core[0] + '*'.repeat(Math.max(core.length - 1, 1)) + punct;
-        }
+      }
     }
-    
+
     return word;
   }).join('');
-  
+
   // STEP 3: Check two-word combos like "mother fucker", "son of bitch"
   let finalResult = filtered;
   const wordList = text.toLowerCase().split(/\s+/);
@@ -416,12 +416,12 @@ app.post('/api/translate', async (req, res) => {
   try {
     const { text, target } = req.body;
     if (!text || !target) return res.status(400).json({ error: 'text and target required' });
-    
+
     const tl = target === 'no' ? 'no' : target === 'lb' ? 'de' : target;
-    
+
     // Try Google Translate first (best quality)
     try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
       const gRes = await fetch(url);
       if (gRes.ok) {
         const d = await gRes.json();
@@ -437,7 +437,7 @@ app.post('/api/translate', async (req, res) => {
     // Fallback: MyMemory
     try {
       const mmTl = target === 'no' ? 'nb' : target === 'lb' ? 'de' : target;
-      const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=en|${mmTl}&de=speakapp@conference.io`);
+      const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=aut|${mmTl}&de=speakapp@conference.io`);
       if (mmRes.ok) {
         const d = await mmRes.json();
         const result = d.responseData?.translatedText;
@@ -460,13 +460,13 @@ app.post('/api/translate-filter', async (req, res) => {
   try {
     const { text, target } = req.body;
     if (!text || !target) return res.status(400).json({ error: 'text and target required' });
-    
+
     const tl = target === 'no' ? 'no' : target === 'lb' ? 'de' : target;
     let translated = text;
-    
+
     // Try Google Translate first
     try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${encodeURIComponent(text.slice(0, 1000))}`;
       const gRes = await fetch(url);
       if (gRes.ok) {
         const d = await gRes.json();
@@ -476,12 +476,12 @@ app.post('/api/translate-filter', async (req, res) => {
         }
       }
     } catch (e) { console.log('Google translate failed:', e.message); }
-    
+
     // If Google failed, try MyMemory
     if (translated === text) {
       try {
         const mmTl = target === 'no' ? 'nb' : target === 'lb' ? 'de' : target;
-        const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=en|${mmTl}&de=speakapp@conference.io`);
+        const mmRes = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=aut|${mmTl}&de=speakapp@conference.io`);
         if (mmRes.ok) {
           const d = await mmRes.json();
           const result = d.responseData?.translatedText;
@@ -491,7 +491,7 @@ app.post('/api/translate-filter', async (req, res) => {
         }
       } catch (e) { console.log('MyMemory failed:', e.message); }
     }
-    
+
     // Apply profanity filter to the translated text
     const { text: filtered, beeped } = filterProfanity(translated);
     res.json({ translated: filtered, beeped, source: 'filtered' });
@@ -661,22 +661,15 @@ io.on('connection', (socket) => {
     const userName = user?.name || 'Guest';
     const userLinkedin = user?.linkedin || '';
 
-    // ── Waiting room: guest goes to pending, host must approve ──
-    room.pendingJoins.set(socket.id, { name: userName, linkedin: userLinkedin, requestedAt: Date.now() });
+    // Guests enter directly after submitting the join form.
+    room.attendees.set(socket.id, { id: socket.id, name: userName, linkedin: userLinkedin });
     socket.roomId = room.id;
     socket.isHost = false;
-    socketMeta.set(socket.id, { roomId: room.id, role: 'pending', userName, userLinkedin });
-
-    // Join the socket.io room so they can receive approval/rejection
+    socketMeta.set(socket.id, { roomId: room.id, role: 'attendee', userName, userLinkedin });
     socket.join(room.id);
-
-    // Tell guest they're in the waiting room
-    socket.emit('join_pending', { roomId: room.id, roomName: room.name, hostName: room.hostName });
-
-    // Notify host of join request
-    io.to(room.hostSocketId).emit('join_request', { id: socket.id, name: userName, linkedin: userLinkedin });
-    io.to(room.hostSocketId).emit('room_data', roomJSON(room));
-    console.log(`⏳ ${userName} waiting for approval → ${room.id}`);
+    socket.emit('join_approved', roomJSON(room));
+    io.to(room.id).emit('room_data', roomJSON(room));
+    console.log(`✅ ${userName} joined → ${room.id}`);
   });
 
   // ── Host approves a pending join ──
@@ -865,10 +858,10 @@ io.on('connection', (socket) => {
   // - Audio frames: ONLY currentSpeaker → host
   socket.on('webrtc_offer', ({ roomId, offer }) => {
     const room = validateRoomMember(socket, roomId);
-    if (!room) return console.warn(`⚠️ WebRTC offer rejected: ${socket.id.slice(0,6)} not in ${roomId}`);
+    if (!room) return console.warn(`⚠️ WebRTC offer rejected: ${socket.id.slice(0, 6)} not in ${roomId}`);
     // Only attendees send offers (to host)
     if (socket.id === room.hostSocketId) return; // host doesn't send offers
-    console.log(`📡 Offer: ${socket.id.slice(0,6)} → host [${roomId}]`);
+    console.log(`📡 Offer: ${socket.id.slice(0, 6)} → host [${roomId}]`);
     io.to(room.hostSocketId).emit('webrtc_offer', { from: socket.id, offer, roomId: room.id });
   });
 
@@ -878,7 +871,7 @@ io.on('connection', (socket) => {
     if (!room) return; // only host sends answers
     // Verify target is in this room
     if (!room.attendees.has(to)) return;
-    console.log(`📡 Answer: host → ${to.slice(0,6)} [${roomId}]`);
+    console.log(`📡 Answer: host → ${to.slice(0, 6)} [${roomId}]`);
     io.to(to).emit('webrtc_answer', { from: socket.id, answer });
   });
 

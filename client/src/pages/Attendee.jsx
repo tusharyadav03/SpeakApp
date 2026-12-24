@@ -34,7 +34,12 @@ function PhoneShell({ children, tone = "paper" }) {
           background: bgMap[tone],
           borderColor: "var(--line)",
           minHeight: "min(92vh, 820px)",
-          color: tone === "live" ? "#062a17" : tone === "ink" ? "#fff" : "var(--ink)",
+          color:
+            tone === "live"
+              ? "#062a17"
+              : tone === "ink"
+                ? "#fff"
+                : "var(--ink)",
         }}
       >
         {children}
@@ -104,11 +109,14 @@ export default function Attendee({ room, user, onExit }) {
           s.current.emit("sr_active", { roomId: room.id, active: false });
           return;
         }
-        setTimeout(() => {
-          try {
-            if (recognition.current === recog) recog.start();
-          } catch {}
-        }, 500 + errorRetries * 200);
+        setTimeout(
+          () => {
+            try {
+              if (recognition.current === recog) recog.start();
+            } catch {}
+          },
+          500 + errorRetries * 200,
+        );
       }
       if (e.error === "not-allowed") {
         recognition.current = null;
@@ -168,8 +176,8 @@ export default function Attendee({ room, user, onExit }) {
           echoCancellation: { ideal: true },
           noiseSuppression: { ideal: true },
           autoGainControl: { ideal: true },
-          channelCount: 1,
-          sampleRate: 48000,
+          channelCount: { ideal: 1 },
+          sampleRate: { ideal: 48000 },
           // Chrome-specific enhanced echo cancellation
           googEchoCancellation: { ideal: true },
           googExperimentalEchoCancellation: { ideal: true },
@@ -182,42 +190,15 @@ export default function Attendee({ room, user, onExit }) {
       stream.current = ms;
 
       // Close any existing PC before creating new one
-      if (pc.current) { try { pc.current.close(); } catch {} pc.current = null; }
+      if (pc.current) {
+        try {
+          pc.current.close();
+        } catch {}
+        pc.current = null;
+      }
 
       const c = new RTCPeerConnection(ICE);
       pc.current = c;
-
-      // ── Voice Activity Detection gate ──
-      // Only send audio when user is actually speaking (reduces echo + bandwidth)
-      const audioCtx = new AudioContext();
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 512;
-      const source = audioCtx.createMediaStreamSource(ms);
-      source.connect(analyser);
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-      // Track if voice is active — mute track when silent
-      const audioTrack = ms.getAudioTracks()[0];
-      let silenceFrames = 0;
-      const VAD_THRESHOLD = 15; // amplitude threshold
-      const SILENCE_FRAMES_TO_MUTE = 20; // ~600ms of silence before muting
-      const vadInterval = setInterval(() => {
-        if (!audioTrack || audioTrack.readyState === 'ended') { clearInterval(vadInterval); return; }
-        analyser.getByteFrequencyData(dataArray);
-        const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
-        if (avg < VAD_THRESHOLD) {
-          silenceFrames++;
-          if (silenceFrames > SILENCE_FRAMES_TO_MUTE && audioTrack.enabled) {
-            audioTrack.enabled = false; // mute during silence — kills echo tail
-          }
-        } else {
-          silenceFrames = 0;
-          if (!audioTrack.enabled) audioTrack.enabled = true;
-        }
-      }, 30);
-
-      // Store cleanup refs
-      c._vadCleanup = () => { clearInterval(vadInterval); audioCtx.close().catch(() => {}); };
 
       ms.getTracks().forEach((t) => c.addTrack(t, ms));
 
@@ -240,14 +221,15 @@ export default function Attendee({ room, user, onExit }) {
 
         if (state === "connected" || state === "completed") {
           iceRestartCount = 0;
-          setAudioMode('webrtc');
+          setAudioMode("webrtc");
           // Clear fallback timeout — WebRTC connected
-
         }
         if (state === "failed") {
           if (iceRestartCount < MAX_ICE_RESTARTS) {
             iceRestartCount++;
-            console.warn(`ICE failed, restart ${iceRestartCount}/${MAX_ICE_RESTARTS}`);
+            console.warn(
+              `ICE failed, restart ${iceRestartCount}/${MAX_ICE_RESTARTS}`,
+            );
             c.restartIce();
           } else {
             console.warn("ICE exhausted — TURN may be unavailable");
@@ -269,17 +251,29 @@ export default function Attendee({ room, user, onExit }) {
       // Optimize SDP: enable Opus FEC + DTX for resilient audio
       const optimizedOffer = { ...offer, sdp: optimizeSDP(offer.sdp) };
       await c.setLocalDescription(optimizedOffer);
-      s.current.emit("webrtc_offer", { roomId: room.id, offer: optimizedOffer });
+      s.current.emit("webrtc_offer", {
+        roomId: room.id,
+        offer: optimizedOffer,
+      });
 
       startSR();
     } catch (err) {
       console.error("Microphone/WebRTC error:", err);
-      if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
-        alert("Microphone access was denied. Please allow microphone permission in your browser settings and try again.");
+      if (
+        err.name === "NotAllowedError" ||
+        err.name === "PermissionDeniedError"
+      ) {
+        alert(
+          "Microphone access was denied. Please allow microphone permission in your browser settings and try again.",
+        );
       } else if (err.name === "NotFoundError") {
-        alert("No microphone found. Please connect a microphone and try again.");
+        alert(
+          "No microphone found. Please connect a microphone and try again.",
+        );
       } else {
-        alert("Audio connection failed. Please check your network and try again.");
+        alert(
+          "Audio connection failed. Please check your network and try again.",
+        );
       }
     }
   }, [room.id, startSR]);
@@ -291,7 +285,6 @@ export default function Attendee({ room, user, onExit }) {
       stream.current = null;
     }
     if (pc.current) {
-      if (pc.current._vadCleanup) pc.current._vadCleanup(); // clean up VAD
       pc.current.close();
       pc.current = null;
     }
@@ -354,17 +347,21 @@ export default function Attendee({ room, user, onExit }) {
     sk.on("host_disconnected", () => setHostGone(true));
     sk.on("host_reconnected", () => setHostGone(false));
     sk.on("transcript_update", (e) =>
-      setTranscript((p) => [...p.slice(-29), e])
+      setTranscript((p) => [...p.slice(-29), e]),
     );
     sk.on("webrtc_answer", async ({ answer }) => {
       try {
         if (pc.current && pc.current.signalingState !== "closed") {
-          await pc.current.setRemoteDescription(new RTCSessionDescription(answer));
+          await pc.current.setRemoteDescription(
+            new RTCSessionDescription(answer),
+          );
           remoteDescSet.current = true;
           // Flush buffered ICE candidates
           while (iceCandidateBuffer.current.length > 0) {
             const c = iceCandidateBuffer.current.shift();
-            try { await pc.current.addIceCandidate(new RTCIceCandidate(c)); } catch {}
+            try {
+              await pc.current.addIceCandidate(new RTCIceCandidate(c));
+            } catch {}
           }
         }
       } catch (err) {
@@ -434,7 +431,8 @@ export default function Attendee({ room, user, onExit }) {
             style={{
               fontFamily: "var(--font-display)",
               color: "var(--live)",
-              textShadow: "0 8px 60px color-mix(in oklab, var(--live) 50%, transparent)",
+              textShadow:
+                "0 8px 60px color-mix(in oklab, var(--live) 50%, transparent)",
             }}
           >
             {handoffCountdown}
@@ -472,7 +470,10 @@ export default function Attendee({ room, user, onExit }) {
           >
             You're live
           </h2>
-          <p className="mb-6 text-sm" style={{ color: "#062a17", opacity: 0.7 }}>
+          <p
+            className="mb-6 text-sm"
+            style={{ color: "#062a17", opacity: 0.7 }}
+          >
             Your voice is streaming to the room
           </p>
 
@@ -559,7 +560,10 @@ export default function Attendee({ room, user, onExit }) {
     return (
       <PhoneShell>
         <div className="flex-1 flex flex-col items-center justify-center p-6">
-          <Card className="w-full text-center animate-slide-up" style={{ background: "var(--paper)" }}>
+          <Card
+            className="w-full text-center animate-slide-up"
+            style={{ background: "var(--paper)" }}
+          >
             <div
               className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-4"
               style={{
@@ -638,7 +642,15 @@ export default function Attendee({ room, user, onExit }) {
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <ConnPill state={connState === "connected" ? "good" : connState === "reconnecting" ? "reconnecting" : "lost"} />
+          <ConnPill
+            state={
+              connState === "connected"
+                ? "good"
+                : connState === "reconnecting"
+                  ? "reconnecting"
+                  : "lost"
+            }
+          />
           <button
             onClick={onExit}
             className="p-2 rounded-lg"
@@ -652,8 +664,14 @@ export default function Attendee({ room, user, onExit }) {
 
       {/* ── Host disconnected warning ── */}
       {hostGone && (
-        <div className="px-5 py-2.5 text-center text-sm font-medium border-b"
-          style={{ background: "#fef3c7", color: "#92400e", borderColor: "#fde68a" }}>
+        <div
+          className="px-5 py-2.5 text-center text-sm font-medium border-b"
+          style={{
+            background: "#fef3c7",
+            color: "#92400e",
+            borderColor: "#fde68a",
+          }}
+        >
           Host connection lost. Waiting for reconnection...
         </div>
       )}
@@ -694,7 +712,10 @@ export default function Attendee({ room, user, onExit }) {
               </p>
               <div
                 className="text-[84px] leading-none font-extrabold mb-1"
-                style={{ fontFamily: "var(--font-display)", color: "var(--accent)" }}
+                style={{
+                  fontFamily: "var(--font-display)",
+                  color: "var(--accent)",
+                }}
               >
                 {qPos}
               </div>
@@ -783,7 +804,10 @@ export default function Attendee({ room, user, onExit }) {
               </div>
               <h3
                 className="font-extrabold text-lg"
-                style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
+                style={{
+                  fontFamily: "var(--font-display)",
+                  color: "var(--ink)",
+                }}
               >
                 {user.name}
               </h3>
