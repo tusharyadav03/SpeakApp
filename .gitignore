@@ -39,3 +39,6 @@ coverage/
 .parcel-cache/
 .eslintcache
 .claude/
+
+# Local https certificate (generated at startup)
+.certs/

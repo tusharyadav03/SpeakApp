@@ -24,6 +24,9 @@ export function getSocket() {
   if (!_socket) {
     _socket = io(API, {
       transports: ["websocket", "polling"],
+      // If the WebSocket cannot open (strict networks, some phones on a
+      // self-signed local https link), fall back to long-polling.
+      tryAllTransports: true,
       reconnection: true,
       reconnectionAttempts: Infinity, // never stop trying
       reconnectionDelay: 1000,
